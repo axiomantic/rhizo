@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.36] - 2026-11-28
+
 ### Fixed
 - **`rhizo task create` CLI Flag Documentation (`skills/rhizo/SKILL.md`, `SKILL.md`)**:
   - Corrected `--deliverables` to singular `--deliverable` and replaced invalid `--description` with `--spec <spec|@file>` across both the Causal Command Reference table and WISM Section H example.
