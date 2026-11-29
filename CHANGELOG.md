@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **`rhizo task create` CLI Flag Documentation (`skills/rhizo/SKILL.md`, `SKILL.md`)**:
+  - Corrected `--deliverables` to singular `--deliverable` and replaced invalid `--description` with `--spec <spec|@file>` across both the Causal Command Reference table and WISM Section H example.
+  - Documented the complete valid `rhizo task create` flag set (`--title`, `--deliverable`, `--spec`, `--depends-on`, `--target`/`--assignee`/`--worker`, `--fencing-keys`), explicitly noting that `--deliverables` fails at runtime, and documented automatic `.garden/seeds/<id>.toml` + `garden roadmap --sync` (`ROADMAP.md`) behavior when `.garden/` is present.
+
 ## [0.2.35] - 2026-11-18
 
 ### Changed

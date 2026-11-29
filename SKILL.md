@@ -314,7 +314,7 @@ Never use shell loops (`while true; do rhizo listen; done`), `&` backgrounding, 
 | **List Pulses** | `rhizo pulse list [--json]` | Inspects registered pulses, schedule, target queues, next run time, and ticks. |
 | **Remove Pulse** | `rhizo pulse remove <id>` | Unregisters pulse from distributed schedule. |
 | **Tick Pulses** | `rhizo pulse tick [--max <n>] [--json]` | Atomic cluster sweeper. Enqueues due pulses to target queues and advances cron without duplicates. |
-| **Create Task** | `rhizo task create <id> --title <t> [--deliverables <files>]` | Creates first-class contract with explicit typed deliverables schema. |
+| **Create Task** | `rhizo task create <id> --title <t> [--deliverable <files>] [--spec <spec\|@file>] [--depends-on <ids>] [--target <worker\|queue>] [--fencing-keys <keys>]` | Creates first-class contract (`--target` aliases: `--assignee`, `--worker`; `--deliverable` is singular — `--deliverables` is invalid and fails at runtime with `Error: Unknown flag '--deliverables' for 'rhizo task create'`). If `.garden/` exists, auto-sows `.garden/seeds/<id>.toml` and runs `garden roadmap --sync` (updating canonical `ROADMAP.md`). |
 | **Claim Task** | `rhizo task claim <id> [--lease <sec>]` | Atomically claims task and provisions isolated Vine strand (`vine new <id>`). |
 | **Complete Task** | `rhizo task complete <id> [--gate-token <tok>]` | Verifies deliverables and Three-Key Gate before allowing merge to trunk. |
 | **Propose Decision** | `rhizo decision propose <id> --title <t> [--summary <s>]` | Submits architectural proposal to verifiable governance ledger. |
@@ -567,9 +567,11 @@ Replace prose-based task assignments with state-machine-governed contracts:
 ```bash
 rhizo task create task-auth-01 \
   --title "Implement JWT refresh token rotation" \
-  --deliverables "src/auth/jwt.nim,tests/test_jwt.nim" \
-  --description "Rotate tokens every 15 minutes; store revoked tokens in Redis"
+  --deliverable "src/auth/jwt.nim,tests/test_jwt.nim" \
+  --spec "Rotate tokens every 15 minutes; store revoked tokens in Redis"
 ```
+- Valid flags: `--title <t>`, `--deliverable <files>` (singular; `--deliverables` is invalid and exits 2 with `Error: Unknown flag '--deliverables' for 'rhizo task create'`), `--spec <spec|@file>` (not `--description`), `--depends-on <ids>`, `--target <worker|queue>` (aliases `--assignee`, `--worker`), and `--fencing-keys <keys>`.
+- If a `.garden/` directory is present in the project tree, `rhizo task create` automatically sows `.garden/seeds/<id>.toml` and runs `garden roadmap --sync --project-dir <root>` (updating canonical `ROADMAP.md` — see the Garden/Vine canonical trunk `ROADMAP.md` handling rule before spinning or weaving strands).
 
 2. **Claim Task & Automatic Vine Strand Virtualization**:
 ```bash
