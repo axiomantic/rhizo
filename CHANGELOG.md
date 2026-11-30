@@ -7,6 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Six-Pillar & Anti-Heuristic Quality Gate**: Surface `Inspect: vine audit inspect <task_id> (verify Six Pillars incl. Pillar 6: Anti-Heuristic & Non-Arbitrary Decision Logic)` in `printAuditTicketBanner` and Antigravity router `audit_ticket` delivery payloads (`src/rhizo.nim`), and update `src/guide.nim`, `AGENTS.md`, `skills/rhizo/SKILL.md`, `SKILL.md`, and compiled rule files to reflect the Six-Pillar Key 3 rubric and Pillar 6 Anti-Heuristic mandate (removing static word-list pseudo-gate examples).
+
 ## [0.2.36] - 2026-11-28
 
 ### Fixed

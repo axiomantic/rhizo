@@ -305,6 +305,11 @@ suite "Rhizo Guide Lifecycle Suite":
     check c1.contains("Mandatory ask_question Tool Discipline")
     check c1.contains("Project-Scoped Fleet Mandate")
     check c1.contains("Dumping numbered multiple-choice lists (1, 2, 3) in raw chat text is STRICTLY PROHIBITED")
+    check c1.contains("Anti-Heuristic & Non-Arbitrary Decision Logic")
+    check c1.contains("Pillar 6")
+    check c1.contains("Six-Pillar")
+    check not c1.contains("flight game")
+    check not c1.contains("Five-Pillar")
     check not c1.contains("garden-swarm.json")
     check not c1.contains("<project>-orchestrator")
 
@@ -508,3 +513,17 @@ suite "Rhizo Installer & Packaging Spec Verification Suite":
     check releaseYml.contains("skills")
 
     removeDir(testTmpRoot)
+
+  test "printAuditTicketBanner surfaces Key 3 Six-Pillar & Pillar 6 inspect reminder":
+    let captured = captureIoSplit(proc() =
+      printAuditTicketBanner("rhizo-nike", "task-test-ah", "deadbeef01234567")
+    )
+    let expectedBanner =
+      "\n================================================================================\n" &
+      "[AUDIT TICKET] Strand task-test-ah audit ticket: deadbeef01234567\n" &
+      "  Inspect: vine audit inspect task-test-ah (verify Six Pillars incl. Pillar 6: Anti-Heuristic & Non-Arbitrary Decision Logic)\n" &
+      "  Approve: vine audit approve task-test-ah --auditor rhizo-nike --ticket deadbeef01234567 --evidence \"...\" --listen\n" &
+      "  Reject : vine audit reject task-test-ah --auditor rhizo-nike --ticket deadbeef01234567 --reason \"...\" --listen\n" &
+      "================================================================================\n"
+    check captured.outStr == ""
+    check captured.errStr == expectedBanner

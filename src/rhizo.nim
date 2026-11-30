@@ -2508,6 +2508,7 @@ proc printAuditTicketBanner*(auditorName, taskId, ticketHex: string) =
   stderr.writeLine("")
   stderr.writeLine("================================================================================")
   stderr.writeLine("[AUDIT TICKET] Strand " & taskId & " audit ticket: " & ticketHex)
+  stderr.writeLine("  Inspect: vine audit inspect " & taskId & " (verify Six Pillars incl. Pillar 6: Anti-Heuristic & Non-Arbitrary Decision Logic)")
   stderr.writeLine("  Approve: vine audit approve " & taskId & " --auditor " & auditorName & " --ticket " & ticketHex & " --evidence \"...\" --listen")
   stderr.writeLine("  Reject : vine audit reject " & taskId & " --auditor " & auditorName & " --ticket " & ticketHex & " --reason \"...\" --listen")
   stderr.writeLine("================================================================================")
@@ -3275,6 +3276,7 @@ proc dispatchAgyMessage*(cfg: RhizoConfig, client: Redis, name: string, parsed: 
     payload.add("\n[AUDIT TICKET REQUIRED FOR RATIFICATION]\n")
     payload.add("Strand : " & tId & "\n")
     payload.add("Ticket : " & ticket & "\n")
+    payload.add("Inspect: vine audit inspect " & tId & " (verify Six Pillars incl. Pillar 6: Anti-Heuristic & Non-Arbitrary Decision Logic)\n")
     payload.add("Approve: vine audit approve " & tId & " --auditor @" & name & " --ticket " & ticket & " --evidence \"...\" --listen\n")
     payload.add("Reject : vine audit reject " & tId & " --auditor @" & name & " --ticket " & ticket & " --reason \"...\" --listen\n\n")
 

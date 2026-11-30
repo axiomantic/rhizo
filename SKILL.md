@@ -162,10 +162,10 @@ Upon message delivery, the worker MUST IMMEDIATELY:
 </CRITICAL>
 
 <CRITICAL>
-Closed-Circuit Two-Point Diff, Anti-Defeat-Device & Holistic Integration Invariant:
+Closed-Circuit Two-Point Diff, Holistic Integration & Anti-Heuristic Quality Gate Invariant:
 1. Two-Point Diff Mandate: Every deliverable must contain both a Provider and an active Consumer call-site (live router, CLI entrypoint, UI, or orchestration loop). Hermetic shelfware that is tested only by its own unit tests is strictly prohibited.
-2. Holistic Integration & Anti-Defeat-Device: The producer and consumer must actually holistically integrate with the system. It must NOT be a toy, stub, mock, or heuristic approximation. Prompt keyword interceptors (e.g. 'if flight game in q') and theatrical mock questionnaires in generic runtimes that bypass genuine neural/radar/algorithmic pipelines to fake benchmark compliance are strictly prohibited and mechanically rejected at Key 2 (`ExitGateDefeatDeviceViolation` = 7) and Key 3.
-3. Autonomous Intensive Audit Mandate (Authorized SOP): Intensive Five-Pillar adversarial audits are Standard Operating Procedure (SOP). They are pre-authorized, mandatory, and autonomous across the Triad. Orchestrators and Auditors MUST execute them automatically without prompting for human operator permission or input.
+2. Holistic Integration & Anti-Heuristic Quality Gate (Pillar 6): Implementations MUST use genuine algorithmic, architectural, or semantic processing rather than shortcuts. Arbitrarily hardcoded "sufficiency" thresholds, word/substring matching for control flow or routing, hardcoded canned templates, and static word-list pseudo-gates are STRICTLY PROHIBITED. Anti-Heuristic & Non-Arbitrary Decision Logic strictly overrides Literal Fidelity whenever a spec or workaround implies a heuristic shortcut.
+3. Autonomous Intensive Audit Mandate (Authorized SOP): Intensive Six-Pillar adversarial audits (Key 3, inspected via `vine audit inspect`) are Standard Operating Procedure (SOP). They are pre-authorized, mandatory, and autonomous across the Triad. Orchestrators and Auditors MUST execute them automatically without prompting for human operator permission or input.
 4. Aggressive Replacement Purge (Zero Dead Code): Any existing code, configurations, or fallbacks that your feature is intended to replace or upgrade MUST BE DELETED in the same strand. Do not preserve obsolete logic as a fallback, and do not leave commented-out shims in the codebase.
 </CRITICAL>
 
