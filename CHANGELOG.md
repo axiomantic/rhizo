@@ -7,10 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.38] - 2026-11-30
+
 ### Changed
 - **Fresh Subagent Per Task & Zero Cross-Task Reuse Policy (`src/guide.nim`, `AGENTS.md`, `skills/rhizo/SKILL.md`, `SKILL.md`, `skills/rhizo/references/capability_archetypes.md`, compiled rules, `tests/test_config_and_guide.nim`)**:
   - Added the explicit **Fresh Subagent Per Task Invariant (Zero Cross-Task Reuse — Context Hygiene)** across Section 1 (`Capability-Aware Worker Execution & Subagent Policy`) and Section 6 (`Delegation Precedence & Operator-Named Worker Mandate`) of `CanonicalGuideContent`, `AGENTS.md`, `SKILL.md`, `skills/rhizo/SKILL.md`, `skills/rhizo/references/capability_archetypes.md`, and compiled Cursor/Copilot rule artifacts.
   - Mandated strict 1:1 subagent-per-task and single-strand Key 3 audit isolation with fresh `rhizo name` allocation, restricted `send_message` strictly to same-task follow-ups (e.g., mid-task clarification or Key 3 Delta Re-Pump on that exact rejected strand), required `rhizo close <name>` once a strand is woven or an audit concludes, and clarified that `rhizo who --all --json` attachment applies to standing top-level windows / `tmux` sessions and never to recycling completed task subagents.
+- **Cross-Installed Guide Sync & Release Packaging (`AGENTS.md`, `Formula/rhizo.rb`, `package.json`, `packaging/scoop/rhizo.json`, `rhizo.nimble`, `src/rhizo.nim`)**:
+  - Synchronized the cross-installed Rhizo (`v2.0`), Vine (`v1.8`), and Garden (`v2.7`) guide blocks in `AGENTS.md` with the Fresh Subagent Per Task policy and bumped release version metadata to `0.2.38`.
 
 ## [0.2.37] - 2026-11-30
 

@@ -1,5 +1,5 @@
 # Package
-version       = "0.2.37"
+version       = "0.2.38"
 author        = "Axiomantic"
 description   = "High Performance Inter-Assistant Redis Bus & Multi-Agent Coordination Mesh"
 license       = "MIT"
