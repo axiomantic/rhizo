@@ -308,6 +308,11 @@ suite "Rhizo Guide Lifecycle Suite":
     check c1.contains("Anti-Heuristic & Non-Arbitrary Decision Logic")
     check c1.contains("Pillar 6")
     check c1.contains("Six-Pillar")
+    check c1.contains("Fresh Subagent Per Task")
+    check c1.contains("Zero Cross-Task Reuse")
+    check c1.contains("rhizo close")
+    check c1.contains("standing top-level windows / 'tmux' sessions, NEVER to recycling completed task subagents")
+    check c1.contains("Delta Re-Pump")
     check not c1.contains("flight game")
     check not c1.contains("Five-Pillar")
     check not c1.contains("garden-swarm.json")
@@ -480,9 +485,13 @@ suite "Rhizo Installer & Packaging Spec Verification Suite":
     let rootSkill = readFile(initialWorkingDir / "SKILL.md").replace("\r\n", "\n")
     let pkgSkill = readFile(initialWorkingDir / "skills" / "rhizo" / "SKILL.md").replace("\r\n", "\n")
     check rootSkill.len > 0
+    check rootSkill == pkgSkill
     check pkgSkill.startsWith("---\n")
     check pkgSkill.contains("name: rhizo")
     check pkgSkill.contains("description:")
+    check pkgSkill.contains("Fresh Subagent Per Task")
+    check pkgSkill.contains("Zero Cross-Task Reuse")
+    check pkgSkill.contains("rhizo close")
     check fileExists(initialWorkingDir / "skills" / "rhizo" / "references" / "wire_spec.md")
 
     let installSh = initialWorkingDir / "scripts" / "install.sh"
