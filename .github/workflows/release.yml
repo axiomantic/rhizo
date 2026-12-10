@@ -411,7 +411,7 @@ jobs:
             if ($LASTEXITCODE -eq 0) {
               break
             }
-            Write-Warning "Attempt $attempt: nimble dependencies not yet complete; retrying..."
+            Write-Warning "Attempt ${attempt}: nimble dependencies not yet complete; retrying..."
           }
           nimble path yaml redis typestates
           if ($LASTEXITCODE -ne 0) {
