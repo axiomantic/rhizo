@@ -60,14 +60,47 @@ proc restoreCoordEnv(saved: seq[tuple[k, v: string, present: bool]]) =
     if item.present: putEnv(item.k, item.v)
     else: delEnv(item.k)
 
-proc evalStrandLua(client: Redis, luaScript: string, args: openArray[string]): tuple[ok: bool, output: string] =
-  var fullArgs = @[testPrefix]
+proc evalStrandLuaWithPrefix(client: Redis, luaScript: string, prefix: string, args: openArray[string]): tuple[ok: bool, output: string] =
+  var fullArgs = @[prefix]
   for a in args: fullArgs.add(a)
   try:
     let res = client.eval(luaScript, @[], fullArgs)
     result = (true, formatRedisValue(res))
   except CatchableError as e:
     result = (false, e.msg)
+
+proc evalStrandLua(client: Redis, luaScript: string, args: openArray[string]): tuple[ok: bool, output: string] =
+  evalStrandLuaWithPrefix(client, luaScript, testPrefix, args)
+
+proc callDoStrand(cfg: RhizoConfig, action: string, args: openArray[string]): tuple[ok: bool, output: string] =
+  let argSeq = @args
+  var ok = true
+  var outStr = ""
+  let (_, errStr) = captureIoSplit(proc() =
+    try:
+      outStr = doStrand(cfg, action, argSeq)
+    except CliExitError:
+      ok = false
+  )
+  if ok:
+    result = (true, outStr)
+  else:
+    result = (false, errStr)
+
+proc cleanupMirroredVineStrand(client: Redis, strandId, project, strandPath: string) =
+  let sid = strandId.toLowerAscii()
+  let proj = project.toLowerAscii()
+  try:
+    discard client.del(@["vine:strand:" & sid])
+    discard client.sRem("vine:strands", sid)
+    for st in ["provisioned", "submitted", "gate_passed", "ratified", "rejected", "woven", "synced"]:
+      discard client.sRem("vine:strands:state:" & st, sid)
+    if proj.len > 0:
+      discard client.sRem("vine:strands:project:" & proj, sid)
+    if strandPath.len > 0:
+      discard client.hDel("vine:strands:by_path", strandPath)
+  except CatchableError:
+    discard
 
 suite "Rhizo Pulse Cron Scheduler & Mock Time Suite":
 
@@ -360,7 +393,7 @@ suite "Rhizo Strand Lua Lifecycle & Cluster Slot Affinity Suite":
       check not okDup
       check outDup.contains("already exists")
 
-      # 2. submit + duplicate submit + self-ratify rejection + heartbeat lease + anti-blink floor + weave gate
+      # 2. submit + duplicate submit + inspect gate + self-ratify rejection + heartbeat lease + anti-blink floor + weave gate
       check evalStrandLua(client, strandLua, ["create", "task-blink-01", "rhizo", "/path", "strand/blink-01", "main", "c1", "alice", "pubkey_alice"]).ok
       let (okSub, outSub) = evalStrandLua(client, strandLua, ["submit", "task-blink-01", "gate_token_ok", "alice", "pubkey_alice", "head_commit_789"])
       check okSub
@@ -368,6 +401,19 @@ suite "Rhizo Strand Lua Lifecycle & Cluster Slot Affinity Suite":
       check not evalStrandLua(client, strandLua, ["submit", "task-blink-01", "gate_token_2", "alice"]).output.contains("OK")
       check not evalStrandLua(client, strandLua, ["weave", "task-blink-01", "merge_sha_1", "orchestrator"]).ok
 
+      let rNoInspect = evalStrandLua(client, strandLua, ["ratify", "task-blink-01", "pubkey_bob", "bob", "audit_tok", "Approved", "0"])
+      check not rNoInspect.ok
+      check rNoInspect.output.contains("Audit inspection violation")
+
+      let rInsp = evalStrandLua(client, strandLua, ["inspect", "task-blink-01", "head_commit_789"])
+      check rInsp.ok
+      let inspJson = parseJson(rInsp.output)
+      check inspJson["status"].getStr() == "OK"
+      check inspJson["id"].getStr() == "task-blink-01"
+      check inspJson["inspected_tree_sha"].getStr() == "head_commit_789"
+      check client.hGet(testPrefix & "strand:task-blink-01", "inspected_tree_sha") == "head_commit_789"
+
+      discard client.sAdd(testPrefix & "agents", "alice")
       discard client.setEx(testPrefix & "heartbeat:alice", 120, "1")
       let rSelf1 = evalStrandLua(client, strandLua, ["ratify", "task-blink-01", "pubkey_alice", "alice", "audit_tok", "Approved", "0"])
       check not rSelf1.ok
@@ -421,6 +467,311 @@ suite "Rhizo Strand Lua Lifecycle & Cluster Slot Affinity Suite":
       check readFile(rhizoRepoRoot / "scripts" / "ballot.lua").contains("ballot:{")
       check readFile(rhizoRepoRoot / "scripts" / "workflow.lua").contains("workflow:{")
       check readFile(rhizoRepoRoot / "scripts" / "blackboard.lua").contains("blackboard:{")
+
+  test "scripts/strand.lua cross-prefix vine:strand:<id> mirroring and cluster/test prefix isolation":
+    sandbox:
+      allow(redisPluginInstance)
+      let strandLua = readFile(rhizoRepoRoot / "scripts" / "strand.lua")
+      var client = openRedisClient(testRedisUrl)
+      defer: (try: client.close() except CatchableError: discard)
+
+      let pidSuffix = $getCurrentProcessId()
+      let mirrorPrefix = "mirror_rhizo_ns_" & pidSuffix & ":"
+      let mirrorId = "task-mirror-ut-" & pidSuffix
+      let mirrorProj = "rhizo_mirror_ut_" & pidSuffix
+      let mirrorPath = "/tmp/rhizo_mirror_ut_" & pidSuffix
+
+      let clusterPrefix = "{team}:rhizo:"
+      let clusterId = "task-cluster-ut-" & pidSuffix
+      let clusterProj = "rhizo_cluster_ut_" & pidSuffix
+      let clusterPath = "/tmp/rhizo_cluster_ut_" & pidSuffix
+
+      let isolatedPrefix = "test_isolated_ns:"
+      let isoId = "task-iso-ut-" & pidSuffix
+      let isoProj = "rhizo_iso_ut_" & pidSuffix
+      let isoPath = "/tmp/rhizo_iso_ut_" & pidSuffix
+
+      try:
+        check not client.exists("vine:strand:" & mirrorId)
+        check not client.exists("vine:strand:" & clusterId)
+        check not client.exists("vine:strand:" & isoId)
+
+        # 1. Positive control: non-test_, non-{tag} prefix mirrors create -> submit -> inspect -> ratify -> weave to vine:*
+        let rCreate = evalStrandLuaWithPrefix(client, strandLua, mirrorPrefix, [
+          "create", mirrorId, mirrorProj, mirrorPath, "strand/" & mirrorId,
+          "main", "base_sha_mirror", "alice", "pk_alice", "orch_mirror", "/canonical/rhizo"
+        ])
+        check rCreate.ok
+        let cJson = parseJson(rCreate.output)
+        check cJson["status"].getStr() == "OK"
+        check cJson["state"].getStr() == "PROVISIONED"
+        check client.hGet("vine:strand:" & mirrorId, "state") == "PROVISIONED"
+        check client.hGet("vine:strand:" & mirrorId, "project") == mirrorProj
+        check client.hGet("vine:strand:" & mirrorId, "strand_path") == mirrorPath
+        check client.sismember("vine:strands", mirrorId) == 1
+        check client.sismember("vine:strands:state:provisioned", mirrorId) == 1
+        check client.sismember("vine:strands:project:" & mirrorProj, mirrorId) == 1
+        check client.hGet("vine:strands:by_path", mirrorPath) == mirrorId
+
+        let rSub = evalStrandLuaWithPrefix(client, strandLua, mirrorPrefix, [
+          "submit", mirrorId, "gate_tok_mirror", "alice", "pk_alice", "tree_sha_mirror", "head_sha_mirror"
+        ])
+        check rSub.ok
+        check parseJson(rSub.output)["state"].getStr() == "SUBMITTED"
+        check client.hGet("vine:strand:" & mirrorId, "state") == "SUBMITTED"
+        check client.hGet("vine:strand:" & mirrorId, "status") == "READY_FOR_AUDIT"
+        check client.hGet("vine:strand:" & mirrorId, "gate_token") == "gate_tok_mirror"
+        check client.hGet("vine:strand:" & mirrorId, "merge_tree_sha") == "tree_sha_mirror"
+        check client.sismember("vine:strands:state:provisioned", mirrorId) == 0
+        check client.sismember("vine:strands:state:submitted", mirrorId) == 1
+
+        let rInsp = evalStrandLuaWithPrefix(client, strandLua, mirrorPrefix, ["inspect", mirrorId, "tree_sha_mirror"])
+        check rInsp.ok
+        check client.hGet("vine:strand:" & mirrorId, "inspected_tree_sha") == "tree_sha_mirror"
+
+        discard client.sAdd(mirrorPrefix & "agents", "bob")
+        discard client.setEx(mirrorPrefix & "heartbeat:bob", 120, "1")
+        let rRat = evalStrandLuaWithPrefix(client, strandLua, mirrorPrefix, [
+          "ratify", mirrorId, "pk_bob", "bob", "audit_tok_mirror", "Verified mirrored strand", "0"
+        ])
+        check rRat.ok
+        check parseJson(rRat.output)["state"].getStr() == "RATIFIED"
+        check client.hGet("vine:strand:" & mirrorId, "state") == "RATIFIED"
+        check client.hGet("vine:strand:" & mirrorId, "status") == "AUDIT_RATIFIED"
+        check client.hGet("vine:strand:" & mirrorId, "auditor") == "bob"
+        check client.hGet("vine:strand:" & mirrorId, "audit_token") == "audit_tok_mirror"
+        check client.sismember("vine:strands:state:submitted", mirrorId) == 0
+        check client.sismember("vine:strands:state:ratified", mirrorId) == 1
+
+        let rWeave = evalStrandLuaWithPrefix(client, strandLua, mirrorPrefix, [
+          "weave", mirrorId, "merge_sha_mirror", "orch_mirror"
+        ])
+        check rWeave.ok
+        check parseJson(rWeave.output)["state"].getStr() == "WOVEN"
+        check client.hGet("vine:strand:" & mirrorId, "state") == "WOVEN"
+        check client.hGet("vine:strand:" & mirrorId, "status") == "WOVEN"
+        check client.hGet("vine:strand:" & mirrorId, "merge_commit") == "merge_sha_mirror"
+        check client.sismember("vine:strands:state:ratified", mirrorId) == 0
+        check client.sismember("vine:strands:state:woven", mirrorId) == 1
+        check client.sismember("vine:strands", mirrorId) == 1
+        check client.sismember("vine:strands:project:" & mirrorProj, mirrorId) == 1
+        check client.hGet("vine:strands:by_path", mirrorPath) == redisNil
+
+        # 2. Negative control: Redis Cluster {tag} prefix MUST NOT cross-prefix mirror to vine:*
+        check evalStrandLuaWithPrefix(client, strandLua, clusterPrefix, [
+          "create", clusterId, clusterProj, clusterPath, "strand/" & clusterId,
+          "main", "base_cl", "alice", "pk_a", "orch_c", "/canonical/rhizo"
+        ]).ok
+        check evalStrandLuaWithPrefix(client, strandLua, clusterPrefix, [
+          "submit", clusterId, "gate_cl", "alice", "pk_a", "tree_cl", "head_cl"
+        ]).ok
+        check evalStrandLuaWithPrefix(client, strandLua, clusterPrefix, ["inspect", clusterId, "tree_cl"]).ok
+        discard client.sAdd(clusterPrefix & "agents", "bob")
+        discard client.setEx(clusterPrefix & "heartbeat:bob", 120, "1")
+        check evalStrandLuaWithPrefix(client, strandLua, clusterPrefix, [
+          "ratify", clusterId, "pk_bob", "bob", "audit_cl", "Cluster local only", "0"
+        ]).ok
+        check client.hGet(clusterPrefix & "strand:" & clusterId, "state") == "RATIFIED"
+        check client.sismember(clusterPrefix & "strands", clusterId) == 1
+        check not client.exists("vine:strand:" & clusterId)
+        check client.sismember("vine:strands", clusterId) == 0
+        check client.sismember("vine:strands:state:provisioned", clusterId) == 0
+        check client.sismember("vine:strands:state:submitted", clusterId) == 0
+        check client.sismember("vine:strands:state:ratified", clusterId) == 0
+        check client.sismember("vine:strands:project:" & clusterProj, clusterId) == 0
+
+        # 3. Negative control: test_* prefix MUST NOT cross-prefix mirror to vine:*
+        check evalStrandLuaWithPrefix(client, strandLua, isolatedPrefix, [
+          "create", isoId, isoProj, isoPath, "strand/" & isoId,
+          "main", "base_iso", "alice", "pk_a", "orch_i", "/canonical/rhizo"
+        ]).ok
+        check evalStrandLuaWithPrefix(client, strandLua, isolatedPrefix, [
+          "submit", isoId, "gate_iso", "alice", "pk_a", "tree_iso", "head_iso"
+        ]).ok
+        check client.hGet(isolatedPrefix & "strand:" & isoId, "state") == "SUBMITTED"
+        check client.sismember(isolatedPrefix & "strands", isoId) == 1
+        check not client.exists("vine:strand:" & isoId)
+        check client.sismember("vine:strands", isoId) == 0
+        check client.sismember("vine:strands:state:provisioned", isoId) == 0
+        check client.sismember("vine:strands:state:submitted", isoId) == 0
+        check client.sismember("vine:strands:project:" & isoProj, isoId) == 0
+      finally:
+        cleanupMirroredVineStrand(client, mirrorId, mirrorProj, mirrorPath)
+        cleanupMirroredVineStrand(client, clusterId, clusterProj, clusterPath)
+        cleanupMirroredVineStrand(client, isoId, isoProj, isoPath)
+        cleanupRedisPrefix(testRedisUrl, mirrorPrefix)
+        cleanupRedisPrefix(testRedisUrl, clusterPrefix)
+        cleanupRedisPrefix(testRedisUrl, isolatedPrefix)
+
+  test "scripts/strand.lua extended contract metadata, ownership disjointness, epic seal, and doStrand staticRead round-trip":
+    sandbox:
+      allow(redisPluginInstance)
+      var client = openRedisClient(testRedisUrl)
+      defer: (try: client.close() except CatchableError: discard)
+
+      let cfg = RhizoConfig(redisUrl: testRedisUrl, prefix: testPrefix, project: "rhizo")
+
+      # 1. Extended 18-arg create (owned_paths, sealed_paths, build_command) round-trip via doStrand (staticRead)
+      let rC1 = callDoStrand(cfg, "create", [
+        "task-contract-01", "rhizo", "/workspaces/rhizo/task-contract-01/rhizo",
+        "strand/task-contract-01", "main", "base_111", "alice", "pk_alice", "rhizo-orch",
+        "/canonical/rhizo", "mac-ut", "git-worktree", "epic/unify", "base_111", "rhizo-orch",
+        """["src/api/**","tests/api_test.nim"]""", """["src/contracts/interface.nim"]""", "nimble test"
+      ])
+      check rC1.ok
+      let c1 = parseJson(rC1.output)
+      check c1["status"].getStr() == "OK"
+      check c1["id"].getStr() == "task-contract-01"
+      check c1["state"].getStr() == "PROVISIONED"
+      check c1["parent_branch"].getStr() == "epic/unify"
+      let expectedOwned = %*["src/api/**", "tests/api_test.nim"]
+      let expectedSealed = %*["src/contracts/interface.nim"]
+      check parseJson(c1["owned_paths"].getStr()) == expectedOwned
+      check parseJson(c1["sealed_paths"].getStr()) == expectedSealed
+      check c1["build_command"].getStr() == "nimble test"
+
+      let rG1 = callDoStrand(cfg, "get", ["task-contract-01"])
+      check rG1.ok
+      let g1 = parseJson(rG1.output)["strand"]
+      check g1["id"].getStr() == "task-contract-01"
+      check parseJson(g1["owned_paths"].getStr()) == expectedOwned
+      check parseJson(g1["sealed_paths"].getStr()) == expectedSealed
+      check g1["build_command"].getStr() == "nimble test"
+      check g1["parent_branch"].getStr() == "epic/unify"
+      check g1["intended_merge_base"].getStr() == "base_111"
+      check g1["machine_id"].getStr() == "mac-ut"
+
+      let rList = callDoStrand(cfg, "list", ["provisioned", "rhizo"])
+      check rList.ok
+      let listJson = parseJson(rList.output)
+      check listJson["status"].getStr() == "OK"
+      check listJson["count"].getInt() == 1
+      check listJson["strands"][0]["id"].getStr() == "task-contract-01"
+      check parseJson(listJson["strands"][0]["owned_paths"].getStr()) == expectedOwned
+      check parseJson(listJson["strands"][0]["sealed_paths"].getStr()) == expectedSealed
+      check listJson["strands"][0]["build_command"].getStr() == "nimble test"
+
+      # 2. Sibling ownership overlap rejection + escaping path negative control + disjoint / cross-epic positive controls
+      let rOverlap = callDoStrand(cfg, "create", [
+        "task-contract-overlap", "rhizo", "/workspaces/rhizo/task-contract-overlap/rhizo",
+        "strand/task-contract-overlap", "main", "base_111", "bob", "pk_bob", "rhizo-orch",
+        "/canonical/rhizo", "mac-ut", "git-worktree", "epic/unify", "base_111", "rhizo-orch",
+        """["src/api/v2/handler.nim"]""", "[]", "nimble test"
+      ])
+      check not rOverlap.ok
+      check rOverlap.output.contains("Ownership overlap on parent_branch 'epic/unify' with active strand 'task-contract-01'")
+      check not client.exists(testPrefix & "strand:task-contract-overlap")
+
+      let rEscape = callDoStrand(cfg, "create", [
+        "task-contract-escape", "rhizo", "/workspaces/rhizo/task-contract-escape/rhizo",
+        "strand/task-contract-escape", "main", "base_111", "bob", "pk_bob", "rhizo-orch",
+        "/canonical/rhizo", "mac-ut", "git-worktree", "epic/unify", "base_111", "rhizo-orch",
+        """["../outside.nim"]""", "[]", ""
+      ])
+      check not rEscape.ok
+      check rEscape.output.contains("Invalid or escaping path pattern")
+
+      let rDisjoint = callDoStrand(cfg, "create", [
+        "task-contract-02", "rhizo", "/workspaces/rhizo/task-contract-02/rhizo",
+        "strand/task-contract-02", "main", "base_111", "bob", "pk_bob", "rhizo-orch",
+        "/canonical/rhizo", "mac-ut", "git-worktree", "epic/unify", "base_111", "rhizo-orch",
+        """["src/cli/**"]""", "[]", "nimble check"
+      ])
+      check rDisjoint.ok
+      check parseJson(rDisjoint.output)["state"].getStr() == "PROVISIONED"
+
+      let rOtherEpic = callDoStrand(cfg, "create", [
+        "task-contract-other-epic", "rhizo", "/workspaces/rhizo/task-contract-other-epic/rhizo",
+        "strand/task-contract-other-epic", "main", "base_111", "carol", "pk_carol", "rhizo-orch",
+        "/canonical/rhizo", "mac-ut", "git-worktree", "epic/other", "base_111", "rhizo-orch",
+        """["src/api/**"]""", "[]", ""
+      ])
+      check rOtherEpic.ok
+      check parseJson(rOtherEpic.output)["state"].getStr() == "PROVISIONED"
+
+      # 3. seal_epic, get_epic_seal, mark_epic_pending, and sync_base via doStrand
+      let rMissingSeal = callDoStrand(cfg, "get_epic_seal", ["rhizo", "epic/unify"])
+      check rMissingSeal.ok
+      let missingJson = parseJson(rMissingSeal.output)
+      check missingJson["status"].getStr() == "NOT_FOUND"
+      check missingJson["project"].getStr() == "rhizo"
+      check missingJson["epic"].getStr() == "epic/unify"
+
+      let rSeal1 = callDoStrand(cfg, "seal_epic", [
+        "rhizo", "epic/unify", """{"src/contracts/interface.nim":"sha256_v1"}""",
+        """["src/contracts/interface.nim"]""", "task-contract-01", "0"
+      ])
+      check rSeal1.ok
+      let s1 = parseJson(rSeal1.output)
+      check s1["status"].getStr() == "OK"
+      check s1["project"].getStr() == "rhizo"
+      check s1["epic"].getStr() == "epic/unify"
+      check s1["sealed_hashes"]["src/contracts/interface.nim"].getStr() == "sha256_v1"
+      check s1["sealed_paths"].len == 1
+      check s1["sealed_paths"][0].getStr() == "src/contracts/interface.nim"
+      check s1["needs_full_gate"].getStr() == "0"
+      check s1["sealed_by_strand"].getStr() == "task-contract-01"
+
+      let rSeal2 = callDoStrand(cfg, "seal_epic", [
+        "rhizo", "epic/unify", """{"src/contracts/types.nim":"sha256_v2"}""",
+        """["src/contracts/interface.nim","src/contracts/types.nim"]""", "task-contract-02", "0"
+      ])
+      check rSeal2.ok
+      let rGetSeal = callDoStrand(cfg, "get_epic_seal", ["rhizo", "epic/unify"])
+      check rGetSeal.ok
+      let gs = parseJson(rGetSeal.output)
+      check gs["status"].getStr() == "OK"
+      check gs["sealed_hashes"].len == 2
+      check gs["sealed_hashes"]["src/contracts/interface.nim"].getStr() == "sha256_v1"
+      check gs["sealed_hashes"]["src/contracts/types.nim"].getStr() == "sha256_v2"
+      check gs["sealed_paths"].len == 2
+      check gs["sealed_paths"][0].getStr() == "src/contracts/interface.nim"
+      check gs["sealed_paths"][1].getStr() == "src/contracts/types.nim"
+      check gs["sealed_by_strand"].getStr() == "task-contract-02"
+
+      let rBadSeal = callDoStrand(cfg, "seal_epic", ["rhizo", "epic/unify", "{not-json", "[]"])
+      check not rBadSeal.ok
+      check rBadSeal.output.contains("Invalid hashes_json")
+
+      let rMark1 = callDoStrand(cfg, "mark_epic_pending", ["rhizo", "epic/unify", "1", "contract-updated"])
+      check rMark1.ok
+      check parseJson(rMark1.output)["needs_full_gate"].getStr() == "1"
+      check parseJson(callDoStrand(cfg, "get_epic_seal", ["rhizo", "epic/unify"]).output)["needs_full_gate"].getStr() == "1"
+
+      let rMark0 = callDoStrand(cfg, "mark_epic_pending", ["rhizo", "epic/unify", "0", "gate-cleared"])
+      check rMark0.ok
+      check parseJson(rMark0.output)["needs_full_gate"].getStr() == "0"
+      check parseJson(callDoStrand(cfg, "get_epic_seal", ["rhizo", "epic/unify"]).output)["needs_full_gate"].getStr() == "0"
+
+      let rSync = callDoStrand(cfg, "sync_base", ["task-contract-02", "commit_synced_222", "merge_base_222", "SYNCED"])
+      check rSync.ok
+      let syncJson = parseJson(rSync.output)
+      check syncJson["status"].getStr() == "OK"
+      check syncJson["base_commit"].getStr() == "commit_synced_222"
+      check syncJson["intended_merge_base"].getStr() == "merge_base_222"
+      let gSynced = parseJson(callDoStrand(cfg, "get", ["task-contract-02"]).output)["strand"]
+      check gSynced["state"].getStr() == "SYNCED"
+      check gSynced["base_commit"].getStr() == "commit_synced_222"
+      check gSynced["intended_merge_base"].getStr() == "merge_base_222"
+      check client.sismember(testPrefix & "strands:state:synced", "task-contract-02") == 1
+      check client.sismember(testPrefix & "strands:state:provisioned", "task-contract-02") == 0
+
+      let rSyncMissing = callDoStrand(cfg, "sync_base", ["task-missing-99", "c_000"])
+      check not rSyncMissing.ok
+      check rSyncMissing.output.contains("does not exist")
+
+      # WOVEN negative control for sync_base: updates base_commit without reverting WOVEN state
+      check callDoStrand(cfg, "submit", ["task-contract-02", "gate_c2", "bob", "pk_bob", "tree_c2", "head_c2"]).ok
+      check callDoStrand(cfg, "inspect", ["task-contract-02", "tree_c2"]).ok
+      discard client.sAdd(testPrefix & "agents", "dave")
+      discard client.setEx(testPrefix & "heartbeat:dave", 120, "1")
+      check callDoStrand(cfg, "ratify", ["task-contract-02", "pk_dave", "dave", "audit_c2", "Verified", "0"]).ok
+      check callDoStrand(cfg, "weave", ["task-contract-02", "merge_c2", "rhizo-orch"]).ok
+      check callDoStrand(cfg, "sync_base", ["task-contract-02", "commit_post_weave", "merge_base_post_weave", "SYNCED"]).ok
+      let gWoven = parseJson(callDoStrand(cfg, "get", ["task-contract-02"]).output)["strand"]
+      check gWoven["state"].getStr() == "WOVEN"
+      check gWoven["base_commit"].getStr() == "commit_post_weave"
+      check gWoven["intended_merge_base"].getStr() == "merge_base_post_weave"
 
 suite "Rhizo Task Claim Strand Provisioning Suite":
 

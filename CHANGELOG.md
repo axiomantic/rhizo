@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Canonical `scripts/strand.lua` Unification with Vine (`scripts/strand.lua`, `tests/test_coordination_and_security.nim`, `tests/config.nims`)**:
+  - Unified `scripts/strand.lua` byte-for-byte with Vine (`v0.2.25+`), bringing cross-prefix `vine:strand:<id>` mirroring (with `{hash_tag}` cluster and `test_*` prefix isolation), mandatory pre-ratification `inspect` verification, extended `create` ownership/contract fields (`owned_paths`, `sealed_paths`, `build_command`) with sibling overlap checks, and epic sealing (`seal_epic`, `get_epic_seal`, `mark_epic_pending`, `sync_base`) into Rhizo's compile-time `staticRead("../scripts/strand.lua")` bundle.
+  - Updated `tests/test_coordination_and_security.nim` to verify `inspect` pre-ratification enforcement, cluster heartbeat lease activation, cross-prefix mirroring/isolation, and extended contract/ownership/seal round-trips via both `evalStrandLua` and `doStrand`.
+  - Updated `tests/config.nims` sibling `tripwire/src` candidate lookup so tests compile cleanly inside Vine worktrees.
+
 ## [0.2.38] - 2026-11-30
 
 ### Changed
