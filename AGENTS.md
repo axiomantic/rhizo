@@ -309,7 +309,8 @@ vine gate -- <custom-test-command>
 ```
 *Never bypass this gate. `git merge-tree` only verifies text mergeability, not compilation or semantic correctness.*
 * **Changelog Validation**: If a changelog file exists in the repository, `vine gate` verifies that it is modified under the `## [Unreleased]` section. Update it via `vine changelog "Description of changes"` or use `vine changelog --ensure-unreleased` to scaffold the section. For non-user-facing or test-only tasks, pass `--allow-no-changelog`.
-* **Contract Skeleton Mode**: For pre-plan contract skeleton strands (`strand/task-<slug>-skeleton`), pass `--skeleton` to `vine gate` or `vine submit`. Allows interface stubs without consumers and permits `UNIMPLEMENTED_CONTRACT` in tests while enforcing compilation.
+* **Contract Skeleton Mode (`--skeleton`)**: For pre-plan contract skeleton strands (`strand/task-<slug>-skeleton` on `--parent epic/<slug>`), pass `--skeleton` to `vine gate` or `vine submit`. Exempts interface skeletons from Two-Point Diff checks and enforces **Two-Phase Red-Before-Green**: Phase 1 build/compile (`--build-command` or `[contracts].build_command`) must exit `0`, and Phase 2 test execution must exit non-zero with `UNIMPLEMENTED_CONTRACT` present and zero passing (`[OK]`/`PASSED`) or skipped (`SKIPPED`) cases (`ExitGateRedMirage = 12` otherwise). Passing `--skeleton` automatically records SHA-256 seals of `--seal` / `[contracts].sealed_paths` and added contract/test files in Redis for the parent epic.
+* **Disjoint Path Ownership (`--own`) & Contract Sealing (`--seal`)**: Child strands may declare disjoint write-sets via `--own <pattern>` (or `vine.toml` `[ownership]`) and immutable contract files via `--seal <pattern>` (or `[contracts].sealed_paths`). Sibling write-set overlaps on the same `--parent` are rejected at `vine new`, out-of-scope modifications/renames/symlink escapes fail `vine gate` with `ExitGateOwnershipViolation = 9` (changelogs exempted), sealed-file edits fail with `ExitGateContractTampered = 8`, and upstream parent seal amendments fail with `ExitGateStaleContract = 10` until `vine sync` refreshes `intended_merge_base`. Missing `epic/*` `--parent` branches are auto-created from `primary_branch`.
 
 #### Key 3: Pre-Weave Adversarial Code Audit Pump
 Execute the Six-Pillar adversarial code audit under the presumption of guilt (rubric printed automatically by `vine audit inspect`):
@@ -324,7 +325,7 @@ Remediate findings through the **Delta Re-Pump Loop** until 0 defects remain.
 * **Strict Ticket Verification**: When an audit ticket is set, `--ticket <hex>` is strictly required on `vine audit approve` and cannot be bypassed with `--force`.
 * **Evidence-Bound Approval**: `vine audit approve` strictly requires `--evidence "<text>"` (>= 20 characters citing at least one actual changed file from the diff, e.g. `vine audit approve <task_id> --auditor <name> --ticket <hex> --evidence "Verified <file>:<symbol> and test <test_file>"`). Generic rubber-stamps without specific file citations are rejected (`ExitGateAuditViolation = 6`). The Auditor only ratifies Key 3; the Lead Orchestrator executes `vine weave` (the Auditor is NEVER a merge clerk).
 
-#### Step 3: Weave into Canonical Trunk
+#### Step 3: Weave into Canonical Trunk (or Epic Parent)
 Once Key 1, Key 2, and Key 3 pass 100% green:
 ```bash
 cd "$CANONICAL_REPO"
@@ -333,6 +334,7 @@ git fetch "$STRAND_DIR" <branch>:<branch>
 # Fast-forward merge
 git merge --ff-only <branch>
 ```
+* **In-Place Epic Weaving & Epic-to-Main Integration Gate**: When weaving a child strand into an `epic/*` `--base` branch that is not checked out in canonical trunk, `vine weave` fast-forwards `refs/heads/epic/*` in-place while leaving canonical trunk untouched on `main` and marks the epic `needs_full_gate`. Weaving `epic/*` into `main`/`master` enforces the **Epic-to-Main Integration Gate** (`ExitGateEpicIntegration = 13`): all child strands on that epic must be `WOVEN`, zero `UNIMPLEMENTED_CONTRACT` markers may remain, scoped `--test-command`/`--allow-no-tests` overrides are ignored, and the full repository test suite must pass in isolation before fast-forwarding trunk.
 * **Post-Push CI Verification (Loose Guideline)**: After weaving and pushing (`git push`) when remote CI is running, if your coding harness supports timers/scheduling (e.g. `schedule`), set a periodic timer to check CI status (`gh run list`) — defaulting to every **5 minutes** for a maximum of **12 checks (1 hour total)**, cancelling early once CI completes.
 
 #### Step 4: Prune & Cleanup
@@ -342,7 +344,7 @@ command -v rift >/dev/null 2>&1 && rift prune >/dev/null 2>&1 || true
 ```
 <!-- END VINE GUIDE -->
 
-<!-- BEGIN GARDEN GUIDE [v2.7] -->
+<!-- BEGIN GARDEN GUIDE [v2.8] -->
 <!-- DO NOT EDIT DIRECTLY: Managed by `garden guide install` -->
 
 ## Garden Multi-Agent Swarm & Ceremony Guide
@@ -429,7 +431,29 @@ Never weave a strand into the canonical trunk without passing all three keys:
   - *Inverted Effort Gradient & Evidence Mandate*: Rejection is the fast path whenever ANY doubt or defect exists (`vine audit reject <task_id> --ticket <hex> --reason "..."`). Approval is evidence-bound and strictly requires `--evidence "..."` citing specific changed file basenames, provider->consumer call-sites, and negative control assertions from the diff (`vine audit approve <task_id> --ticket <hex> --evidence "..."`).
   - *Inspection & Anti-Force*: The independent Auditor MUST execute `vine audit inspect <task_id>` before approval; using `--force` on approvals is strictly prohibited. Auditors are adversarial verifiers, NOT release or merge clerks.
 * **Weave**: `vine weave && rhizo ack queue:<project>:tasks <task_id>`
+* **Two-Wave Adversarial Review & Meta-Triage (`garden review`)**:
+  For branch diffs (`garden review [--diff]`) or deep codebase audits (`garden review --audit`), Garden orchestrates a deterministic two-wave review ceremony: Wave 1 runs parallel discovery reviewers (multi-lens across 100% of diff hunks in `--diff` mode, or disjoint structural `moduleGroup` shards + repo-wide Green-Mirage verifier in `--audit` mode; zero magic line/file thresholds); Wave 2 spawns a fresh Adversarial Meta-Reviewer (`@meta-reviewer`) enforcing all 5 Empirical Triage Gates (`Gate 1` Ground-Truth, `Gate 2` Live Call-Graph Reachability, `Gate 3` Realistic Scale, `Gate 4` Minimal-Fix / Zero-API-Creep, `Gate 5` First-Do-No-Harm & Pillar 6 Anti-Heuristic) and the 4-bucket scorecard (`KEEP_HIGH_VALUE`, `REWRITE_FIX`, `DROP_FALSE_POSITIVE`, `DROP_BLOAT`). Ratified fixes sow directly into `.garden/seeds/*.toml` via `garden review --sow "<finding_title>"` with zero on-disk JSON.
 * **Post-Push CI Verification**: After weaving and pushing to remote when CI is running, if your coding harness supports native timers/schedules, set a periodic check (default: every 5m, max 12 checks / 1h) to verify CI completion (`gh run list` / `gh run view`) and cancel the timer once CI passes or fails.
+
+### 4. Contract-First Trellis as Default Mode (`garden trellis`)
+Contract-First Trellis is **ON by default** across `garden init` (`[swarm].contract_first = true`), `garden germinate`, `garden prompts`, and `garden launch`. Pass `--no-trellis` ONLY for trivial single-file tweaks, typo fixes, or documentation-only edits.
+* **`garden trellis` CLI Subcommands**:
+  - `garden trellis discover [--dir <path>] [--json]`: Runs 4-layer deterministic discovery (Layer 1 `vine.toml`/`.vine.toml` overrides -> Layer 2 manifest/dependency parsing -> Layer 3 CI workflow/script extraction -> Layer 4 `os.findExe` toolchain checks).
+  - `garden trellis init [--dir <path>] [--force] [--json]`: Scaffolds or in-place merges `[verification]` (`test_command`) and `[contracts]` (`build_command`, `contract_primitive`, `contract_primitives`, `sealed_paths`) into `vine.toml` while preserving `[project]`, `[strand]`, and `[ownership]`.
+  - `garden trellis check [--dir <path>] [--task <id>] [--base <ref>] [--seal <globs>] [--own <globs>] [--skeleton] [--json]`: Invokes `vine gate` (with `--skeleton` / `--seal` / `--own`) + `vine collisions --repo <dir> --json`, failing closed on Red Mirage (`12`), Contract Tampering (`8`), Ownership Violations / Collisions (`9`), or Stale Contracts (`10`).
+  - `garden trellis status [--dir <path>] [--json]`: Combines discovered capabilities, `vine.toml` sealed paths / ownership rules, and `vine list --json`.
+* **Polyglot Capability Discovery Table**:
+  | Stack | Manifests | Type Checker / Build | Runtime Contract Lib | Default Test Command | Default Sealed Paths |
+  | :--- | :--- | :--- | :--- | :--- | :--- |
+  | **Nim** | `*.nimble`, `config.nims`, `nim.cfg` | `nim check` / `nimble check` | `typeof(proc) + UnimplementedContractError` | `nimble test` | `src/*_contract*.nim`, `src/contracts/**`, `tests/contract_*.nim`, `tests/contracts/**` |
+  | **Python** | `pyproject.toml`, `requirements*.txt`, `setup.py` | `[uv/poetry run] mypy .` / `pyright` / `python3 -m compileall -q .` | `pydantic` / `msgspec` / `attrs` / `marshmallow` / `beartype` / `typing.Protocol + inspect.signature` | `[uv/poetry run] pytest` / `python3 -m unittest discover` | `src/**/contracts*.py`, `src/**/protocols*.py`, `tests/contract_*.py`, `tests/test_contract_*.py` |
+  | **TypeScript / JS** | `package.json`, `tsconfig.json`, `pnpm-workspace.yaml` | `tsc --noEmit` (`npx tsc --noEmit` / `scripts.typecheck`) / recursive non-stdin `node --check` | `zod` / `valibot` / `typebox` / `io-ts` / `arktype` / interface + guard | `vitest` / `jest` / `node --test` / `npm test` | `src/**/*.contract.ts`, `src/contracts/**`, `tests/*.contract.test.ts`, `tests/contracts/**` |
+  | **Rust** | `Cargo.toml` | `cargo check --tests` | `trait + serde` | `cargo test` | `src/contracts.rs`, `src/contracts/**`, `tests/contract_*.rs` |
+  | **Go** | `go.mod` | `go test -run=^$ ./...` | `Go interface` | `go test ./...` | `*_contract.go`, `contracts/**`, `*_contract_test.go` |
+* **Vine Two-Phase Skeleton & `--seal`/`--own` Integration**:
+  - **Stage 1.5**: Run `garden trellis discover --json` and `garden trellis init` before drafting contracts.
+  - **Stage 3.5**: On `vine new task-<slug>-skeleton --parent epic/<slug>`, commit typed contracts, `UNIMPLEMENTED_CONTRACT` stubs, and red contract tests; run `vine submit --skeleton --seal "<sealed_paths>"` (Phase 1 build must exit `0`; Phase 2 tests must fail explicitly on `UNIMPLEMENTED_CONTRACT` with zero `[OK]`/`PASSED`/`SKIPPED`, rejecting mirages with `ExitGateRedMirage = 12`); complete Key 3 audit and `vine weave` into `epic/<slug>`.
+  - **Parallel Child Strands**: Branch off `--parent epic/<slug>` with disjoint `--own "<owned_paths>"` globs (or `[ownership]` in `vine.toml`). `vine gate` and `garden trellis check` enforce `ExitGateOwnershipViolation (9)` on cross-strand overlaps/out-of-scope edits, `ExitGateContractTampered (8)` on sealed file edits, and `ExitGateStaleContract (10)` after epic contract amendments.
 <!-- END GARDEN GUIDE -->
 
 ---
@@ -527,6 +551,9 @@ Agents and human engineers operating in this repository must consult the dedicat
 | **CLI Reference Manual** | [`docs/cli_reference.md`](docs/cli_reference.md) | Comprehensive catalog of all 35+ commands, subcommands, flags, and JSON formats. |
 | **Configuration Architecture** | [`docs/configuration.md`](docs/configuration.md) | Layered configuration files, environment variables, and Redis security profiles. |
 | **Routes Schema Reference** | [`docs/routes_schema.md`](docs/routes_schema.md) | YAML schema definition, match operators, and queue interpolation. |
+
+
+
 
 
 
