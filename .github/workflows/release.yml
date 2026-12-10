@@ -390,9 +390,28 @@ jobs:
           nimble -v
           git config --global core.protectNTFS false
           git config --global core.longpaths true
-          nimble install -y --depsOnly
-          if ($LASTEXITCODE -ne 0) {
-            Write-Warning "nimble install --depsOnly exited with $LASTEXITCODE; verifying installed packages..."
+          $buildTemp = Join-Path $Env:USERPROFILE ".nimble\buildtemp"
+          function Clear-NimbleBuildTemp {
+            if (Test-Path $buildTemp) {
+              Get-ChildItem -Path $buildTemp -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object {
+                try { $_.IsReadOnly = $false } catch {}
+              }
+              Remove-Item -Path $buildTemp -Recurse -Force -ErrorAction SilentlyContinue
+            }
+          }
+          nimble install -y "typestates >= 0.13.0"
+          Clear-NimbleBuildTemp
+          nimble install -y "https://github.com/elijahr/redis.git#feat/timeouts-and-reconnect"
+          Clear-NimbleBuildTemp
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            Clear-NimbleBuildTemp
+            nimble install -y --depsOnly
+            Clear-NimbleBuildTemp
+            nimble path yaml redis typestates
+            if ($LASTEXITCODE -eq 0) {
+              break
+            }
+            Write-Warning "Attempt $attempt: nimble dependencies not yet complete; retrying..."
           }
           nimble path yaml redis typestates
           if ($LASTEXITCODE -ne 0) {

@@ -21,6 +21,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Release Workflow Stability (`.github/workflows/release.yml`)**:
   - Replaced the fragile Linux arm64 OpenSSL `curl | grep | head` lookup with a deterministic Python resolver querying `ports.ubuntu.com` suite (`Packages.gz`) and pool indices with retry/version sorting and non-zero validation, `curl -fsSL --retry 3`, and `dpkg-deb -I` verification prior to extraction.
   - Replaced `jiro4989/setup-nim-action@v2` and `nim-lang/setup-nimble-action@v2` (broken by missing `unzip` on Windows runners) in `build-windows` with `jdx/mise-action@v4` (`nim 2.2.12`) and an explicit PowerShell `Install Nim Windows runtime DLLs` step extracting `dlls.zip` via `Expand-Archive`, configuring `GITHUB_PATH` and `SSL_CERT_FILE`, and verifying installed Nimble dependencies (`yaml`, `redis`, `typestates`).
+  - Fixed `build-windows` `Install Nim dependencies` aborting after `yaml` installation when `nimble` fails to remove read-only `.git` files inside `nimble\buildtemp` (`$Env:USERPROFILE\.nimble\buildtemp`): added `Clear-NimbleBuildTemp` recursive read-only attribute clearing and removal, sequential per-dependency pre-installation (`typestates`, `redis`), and a 3-attempt `nimble install -y --depsOnly` retry loop gated on `nimble path yaml redis typestates`.
 
 ## [0.2.38] - 2026-11-30
 
