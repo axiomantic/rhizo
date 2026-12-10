@@ -207,10 +207,8 @@ proc runRhizoWithCapture(args: openArray[string], useFileStdout: bool, stdinText
       rc = err.exitCode
   let (o, e) = if useFileStdout:
                  captureIoSplitFileStdout(execFn)
-               elif hasStdin:
-                 captureIoSplitStdin(stdinText, execFn)
                else:
-                 captureIoSplit(execFn)
+                 captureIoSplitStdin(if hasStdin: stdinText else: "", execFn)
   result = (o, e, o & e, rc)
 
 proc runRhizoInProcess*(args: openArray[string], stdinText: string = "", hasStdin: bool = false): InProcessResult =
