@@ -45,16 +45,94 @@ jobs:
           sudo apt-get install -y gcc-aarch64-linux-gnu libc6-arm64-cross curl
           sudo apt-get install -y qemu-user qemu-user-binfmt 2>/dev/null || sudo apt-get install -y qemu-user-static
           mkdir -p /tmp/arm64-ssl
-          PKG=$(curl -sL https://ports.ubuntu.com/ubuntu-ports/pool/main/o/openssl/ | grep -o 'href="libssl3[^"]*arm64\.deb"' | tr -d '"' | sed 's/href=//' | grep 'noble' | head -n 1 || true)
-          if [ -z "$PKG" ]; then
-            PKG=$(curl -sL https://ports.ubuntu.com/ubuntu-ports/pool/main/o/openssl/ | grep -o 'href="libssl3[^"]*arm64\.deb"' | tr -d '"' | sed 's/href=//' | head -n 1)
-          fi
+          PKG=$(python3 - <<'PY'
+          import gzip
+          import os
+          import re
+          import sys
+          import time
+          import urllib.error
+          import urllib.request
+
+          BASE_URL = "https://ports.ubuntu.com/ubuntu-ports"
+          POOL_URL = f"{BASE_URL}/pool/main/o/openssl/"
+
+          def fetch_bytes(url: str, attempts: int = 4) -> bytes:
+              last_err = None
+              for idx in range(attempts):
+                  try:
+                      with urllib.request.urlopen(url, timeout=20) as resp:
+                          return resp.read()
+                  except (urllib.error.URLError, TimeoutError) as err:
+                      last_err = err
+                      if idx + 1 < attempts:
+                          time.sleep(1)
+              raise last_err
+
+          codename = "noble"
+          if os.path.exists("/etc/os-release"):
+              with open("/etc/os-release", "r", encoding="utf-8", errors="ignore") as fh:
+                  for line in fh:
+                      if line.startswith("VERSION_CODENAME="):
+                          val = line.split("=", 1)[1].strip().strip('"').strip("'")
+                          if val:
+                              codename = val
+                          break
+
+          suites = []
+          for s in (f"{codename}-updates", codename, "noble-updates", "noble"):
+              if s not in suites:
+                  suites.append(s)
+
+          noble_pkgs = set()
+          suite_pkgs = set()
+          for suite in suites:
+              idx_url = f"{BASE_URL}/dists/{suite}/main/binary-arm64/Packages.gz"
+              try:
+                  text = gzip.decompress(fetch_bytes(idx_url, attempts=2)).decode("utf-8", "ignore")
+                  for match in re.findall(r"^Filename:\s*pool/main/o/openssl/(libssl3[^\s]*arm64\.deb)\s*$", text, re.M):
+                      suite_pkgs.add(match)
+                      if suite.startswith("noble"):
+                          noble_pkgs.add(match)
+              except Exception:
+                  continue
+
+          pool_pkgs = set()
+          try:
+              html = fetch_bytes(POOL_URL, attempts=4).decode("utf-8", "ignore")
+              for match in re.findall(r'href=["\']([^"\']*?libssl3[^"\']*arm64\.deb)["\']', html):
+                  pool_pkgs.add(match.rsplit("/", 1)[-1])
+          except Exception as err:
+              print(f"Warning: pool directory index query failed ({err}); using suite index matches", file=sys.stderr)
+
+          candidates = sorted(pool_pkgs | suite_pkgs)
+          if not candidates:
+              sys.exit("Error: no matching libssl3 arm64 .deb package found on ports.ubuntu.com")
+
+          def sort_key(name: str):
+              m = re.match(r"^([^_]+)_(.+)_arm64\.deb$", name)
+              ver = m.group(2) if m else name
+              parts = [(0, int(tok)) if tok.isdigit() else (1, tok) for tok in re.split(r"(\d+)", ver) if tok]
+              return (
+                  1 if (name in noble_pkgs or "noble" in name) else 0,
+                  1 if name in suite_pkgs else 0,
+                  1 if name.startswith("libssl3t64_") else 0,
+                  parts,
+              )
+
+          selected = max(candidates, key=sort_key)
+          print(selected)
+          PY
+          )
+          test -n "${PKG}"
           echo "Installing arm64 OpenSSL library: ${PKG}"
-          curl -sLo /tmp/arm64-ssl/libssl.deb "https://ports.ubuntu.com/ubuntu-ports/pool/main/o/openssl/${PKG}"
+          curl -fsSL --retry 3 -o /tmp/arm64-ssl/libssl.deb "https://ports.ubuntu.com/ubuntu-ports/pool/main/o/openssl/${PKG}"
+          dpkg-deb -I /tmp/arm64-ssl/libssl.deb >/dev/null
           dpkg-deb -x /tmp/arm64-ssl/libssl.deb /tmp/arm64-ssl/extracted
           sudo cp -d -r /tmp/arm64-ssl/extracted/usr/lib/aarch64-linux-gnu/* /usr/aarch64-linux-gnu/lib/ 2>/dev/null || true
           sudo cp -d -r /tmp/arm64-ssl/extracted/lib/aarch64-linux-gnu/* /usr/aarch64-linux-gnu/lib/ 2>/dev/null || true
           sudo ln -sf libcrypto.so.3 /usr/aarch64-linux-gnu/lib/libcrypto.so 2>/dev/null || true
+          test -e /usr/aarch64-linux-gnu/lib/libcrypto.so.3
 
       - name: Compile Linux x86_64 binary
         run: |
@@ -282,28 +360,52 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - name: Set up Nim compiler
-        uses: jiro4989/setup-nim-action@v2
+      - name: Set up Nim via mise
+        uses: jdx/mise-action@v4
         with:
-          nim-version: '2.2.12'
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
+          tool_versions: |
+            nim 2.2.12
+          cache: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Set up official Nimble & DLLs
-        uses: nim-lang/setup-nimble-action@v2
-        with:
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
+      - name: Install Nim Windows runtime DLLs
+        shell: pwsh
+        run: |
+          $dllsZip = Join-Path $Env:RUNNER_TEMP "dlls.zip"
+          $dllsDir = Join-Path $Env:GITHUB_WORKSPACE "nim-dlls"
+          Invoke-WebRequest -UseBasicParsing -MaximumRetryCount 3 -RetryIntervalSec 2 -Uri "https://nim-lang.org/download/dlls.zip" -OutFile $dllsZip
+          Expand-Archive -Path $dllsZip -DestinationPath $dllsDir -Force
+          Remove-Item -Force $dllsZip -ErrorAction SilentlyContinue
+          if (-not (Test-Path (Join-Path $dllsDir "cacert.pem"))) {
+            throw "Missing cacert.pem in extracted Nim DLL bundle"
+          }
+          Add-Content -Path $Env:GITHUB_PATH -Value $dllsDir
+          Add-Content -Path $Env:GITHUB_ENV -Value "SSL_CERT_FILE=$dllsDir\cacert.pem"
 
       - name: Install Nim dependencies
-        shell: cmd
+        shell: pwsh
         run: |
+          nim -v
+          nimble -v
           git config --global core.protectNTFS false
           git config --global core.longpaths true
-          nimble install -y --depsOnly || verify >nul
+          nimble install -y --depsOnly
+          if ($LASTEXITCODE -ne 0) {
+            Write-Warning "nimble install --depsOnly exited with $LASTEXITCODE; verifying installed packages..."
+          }
+          nimble path yaml redis typestates
+          if ($LASTEXITCODE -ne 0) {
+            throw "Required Nim dependencies (yaml, redis, typestates) are missing after nimble install"
+          }
 
       - name: Compile native Windows binary
         shell: powershell
         run: |
           nimble build -y -d:release
+          if ($LASTEXITCODE -ne 0) {
+            throw "nimble build failed with exit code $LASTEXITCODE"
+          }
           New-Item -ItemType Directory -Force -Path dist\windows-amd64
           Copy-Item -Force bin\rhizo.exe dist\windows-amd64\rhizo.exe
           Copy-Item -Recurse -Force skills dist\windows-amd64\skills

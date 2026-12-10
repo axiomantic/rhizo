@@ -17,6 +17,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Updated `tests/test_coordination_and_security.nim` to verify `inspect` pre-ratification enforcement, cluster heartbeat lease activation, cross-prefix mirroring/isolation, and extended contract/ownership/seal round-trips via both `evalStrandLua` and `doStrand`.
   - Updated `tests/config.nims` sibling `tripwire/src` candidate lookup so tests compile cleanly inside Vine worktrees, and isolated `stdin` in `runRhizoWithCapture` (`tests/test_helpers.nim`) so hook tests never deadlock on open parent stdin pipes under `vine submit`.
 
+### Fixed
+- **Release Workflow Stability (`.github/workflows/release.yml`)**:
+  - Replaced the fragile Linux arm64 OpenSSL `curl | grep | head` lookup with a deterministic Python resolver querying `ports.ubuntu.com` suite (`Packages.gz`) and pool indices with retry/version sorting and non-zero validation, `curl -fsSL --retry 3`, and `dpkg-deb -I` verification prior to extraction.
+  - Replaced `jiro4989/setup-nim-action@v2` and `nim-lang/setup-nimble-action@v2` (broken by missing `unzip` on Windows runners) in `build-windows` with `jdx/mise-action@v4` (`nim 2.2.12`) and an explicit PowerShell `Install Nim Windows runtime DLLs` step extracting `dlls.zip` via `Expand-Archive`, configuring `GITHUB_PATH` and `SSL_CERT_FILE`, and verifying installed Nimble dependencies (`yaml`, `redis`, `typestates`).
+
 ## [0.2.38] - 2026-11-30
 
 ### Changed
