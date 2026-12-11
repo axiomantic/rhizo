@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **CI, Release & README Platform Scope (`.github/workflows/ci.yml`, `.github/workflows/release.yml`, `README.md`)**:
+  - Dropped `windows-latest` and Windows build/packaging steps from CI (`ci.yml`) and release (`release.yml`) workflows, keeping `ubuntu-latest` and `macos-latest`.
+  - Updated `README.md` with a platform support note stating macOS and Linux are CI-tested and Windows is untested / community best-effort.
+- **Decoupled `ROADMAP.md` Auto-Mutation (`src/rhizo.nim`, `skills/rhizo/SKILL.md`, `SKILL.md`, `tests/test_config_and_guide.nim`)**:
+  - Extracted `findGardenDir` and removed automatic `garden roadmap --sync` invocations from `autoSowGardenTask` and `autoHarvestGardenTask` so `.garden/seeds/<id>.toml` updates no longer mutate canonical trunk `ROADMAP.md`.
+- **Layer-Scoped Standalone `AGENTS.md` Guide (`src/guide.nim`, `AGENTS.md`, compiled rule files, `tests/test_config_and_guide.nim`)**:
+  - Bumped `GuideVersion*` to `v2.1` and tightened `CanonicalGuideContent*` strictly to Rhizo's layer with a pointer to `skills/rhizo/SKILL.md`, removing duplicated Vine Three-Key and Garden Six-Pillar prose and updating guide lifecycle tests.
+
 ## [0.2.39] - 2026-12-10
 
 ### Changed

@@ -10,7 +10,7 @@
 [![Redis](https://img.shields.io/badge/Redis-6.2%2B-red.svg)](https://redis.io)
 [![Valkey](https://img.shields.io/badge/Valkey-7.2%2B-purple.svg)](https://valkey.io)
 [![Nim](https://img.shields.io/badge/Nim-2.0%2B-yellow.svg)](https://nim-lang.org)
-[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Linux%20%7C%20Windows-blue.svg)](README.md)
+[![Platform](https://img.shields.io/badge/Platform-macOS%20%7C%20Linux-blue.svg)](README.md)
 
 *Connect multiple AI coding assistants across terminals, editors, and machines with a single command-line tool. No background services or daemons required.*
 
@@ -622,7 +622,9 @@ Pre-built archives and Debian packages are attached to every [GitHub Release](ht
 | **macOS** | Intel x86_64 | `rhizo-darwin-amd64.tar.gz` |
 | **Linux** | x86_64 (amd64) | `rhizo-linux-amd64.tar.gz` / `.deb` |
 | **Linux** | ARM64 (aarch64) | `rhizo-linux-arm64.tar.gz` / `.deb` |
-| **Windows** | x86_64 (amd64) | `rhizo-windows-amd64.zip` |
+
+> [!NOTE]
+> **Platform Support**: macOS and Linux are CI-tested and receive pre-built release binaries. Windows is untested and community best-effort (build from source).
 
 ---
 
@@ -1319,7 +1321,7 @@ LLM_API_KEY="sk-or-..." LLM_MODEL="deepseek/deepseek-chat" pytest -v -m llm
 
 
 Continuous Integration (GitHub Actions) runs:
-- **CI Workflow (`ci.yml`)**: Executes hermetic unit tests (`pytest -v -m "not llm"`) against live Redis services on Ubuntu Linux, macOS, and Windows on every push and pull request.
+- **CI Workflow (`ci.yml`)**: Executes hermetic unit tests against live Redis services on Ubuntu Linux and macOS on every push and pull request.
 - **LLM CI Workflow (`llm-ci.yml`)**: Runs live model integration tests against OpenRouter (defaulting to `deepseek/deepseek-chat` or free models such as `nvidia/nemotron-3-nano-omni-30b-a3b-reasoning:free`) on release tags (`v*`), merges to `main`, and maintainer-reviewed pull requests.
 
 All tests execute against live Redis and validate payloads strictly against formal Pydantic schemas.

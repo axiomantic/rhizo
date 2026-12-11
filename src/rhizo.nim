@@ -5816,18 +5816,19 @@ proc resolveVal(val: string): string =
       return val
   return val
 
+proc findGardenDir(projectDir: string): string =
+  var cur = if projectDir.len > 0: projectDir else: getCurrentDir()
+  while cur.len > 0:
+    if dirExists(cur / ".garden"):
+      return cur / ".garden"
+    let parent = cur.parentDir()
+    if parent == cur: break
+    cur = parent
+  return ""
+
 proc autoSowGardenTask*(taskId: string, title: string, tags: seq[string] = @[], season: string = "current", projectDir: string = "") =
   try:
-    let root = if projectDir.len > 0: projectDir else: getCurrentDir()
-    var cur = root
-    var gardenDir = ""
-    while cur.len > 0:
-      if dirExists(cur / ".garden"):
-        gardenDir = cur / ".garden"
-        break
-      let parent = cur.parentDir()
-      if parent == cur: break
-      cur = parent
+    let gardenDir = findGardenDir(projectDir)
     if gardenDir.len == 0:
       return
 
@@ -5847,23 +5848,12 @@ proc autoSowGardenTask*(taskId: string, title: string, tags: seq[string] = @[], 
       content &= "created_at = \"" & nowIso & "\"\n"
       content &= "updated_at = \"" & nowIso & "\"\n"
       writeFile(seedFile, content)
-      # Trigger roadmap sync if garden binary is present
-      discard execCmdEx("garden roadmap --sync --project-dir " & quoteShell(cur))
   except CatchableError:
     discard
 
 proc autoHarvestGardenTask*(taskId: string, projectDir: string = "") =
   try:
-    let root = if projectDir.len > 0: projectDir else: getCurrentDir()
-    var cur = root
-    var gardenDir = ""
-    while cur.len > 0:
-      if dirExists(cur / ".garden"):
-        gardenDir = cur / ".garden"
-        break
-      let parent = cur.parentDir()
-      if parent == cur: break
-      cur = parent
+    let gardenDir = findGardenDir(projectDir)
     if gardenDir.len == 0:
       return
 
@@ -5892,8 +5882,6 @@ proc autoHarvestGardenTask*(taskId: string, projectDir: string = "") =
         if not replacedUpdated:
           newLines.add("updated_at = \"" & nowIso & "\"")
         writeFile(seedFile, newLines.join("\n"))
-        # Trigger roadmap sync if garden binary is present
-        discard execCmdEx("garden roadmap --sync --project-dir " & quoteShell(cur))
         break
   except CatchableError:
     discard

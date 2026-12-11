@@ -354,121 +354,9 @@ jobs:
             dist/rhizo-darwin-arm64.tar.gz
             dist/rhizo-darwin-amd64.tar.gz
 
-  build-windows:
-    name: Build & Verify Windows Package
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Set up Nim via mise
-        uses: jdx/mise-action@v4
-        with:
-          tool_versions: |
-            nim 2.2.12
-          cache: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Install Nim Windows runtime DLLs
-        shell: pwsh
-        run: |
-          $dllsZip = Join-Path $Env:RUNNER_TEMP "dlls.zip"
-          $dllsDir = Join-Path $Env:GITHUB_WORKSPACE "nim-dlls"
-          Invoke-WebRequest -UseBasicParsing -MaximumRetryCount 3 -RetryIntervalSec 2 -Uri "https://nim-lang.org/download/dlls.zip" -OutFile $dllsZip
-          Expand-Archive -Path $dllsZip -DestinationPath $dllsDir -Force
-          Remove-Item -Force $dllsZip -ErrorAction SilentlyContinue
-          if (-not (Test-Path (Join-Path $dllsDir "cacert.pem"))) {
-            throw "Missing cacert.pem in extracted Nim DLL bundle"
-          }
-          Add-Content -Path $Env:GITHUB_PATH -Value $dllsDir
-          Add-Content -Path $Env:GITHUB_ENV -Value "SSL_CERT_FILE=$dllsDir\cacert.pem"
-
-      - name: Install Nim dependencies
-        shell: pwsh
-        run: |
-          nim -v
-          nimble -v
-          git config --global core.protectNTFS false
-          git config --global core.longpaths true
-          $buildTemp = Join-Path $Env:USERPROFILE ".nimble\buildtemp"
-          function Clear-NimbleBuildTemp {
-            if (Test-Path $buildTemp) {
-              Get-ChildItem -Path $buildTemp -Recurse -Force -ErrorAction SilentlyContinue | ForEach-Object {
-                try { $_.IsReadOnly = $false } catch {}
-              }
-              Remove-Item -Path $buildTemp -Recurse -Force -ErrorAction SilentlyContinue
-            }
-          }
-          nimble install -y "typestates >= 0.13.0"
-          Clear-NimbleBuildTemp
-          nimble install -y "https://github.com/elijahr/redis.git#feat/timeouts-and-reconnect"
-          Clear-NimbleBuildTemp
-          for ($attempt = 1; $attempt -le 3; $attempt++) {
-            Clear-NimbleBuildTemp
-            nimble install -y --depsOnly
-            Clear-NimbleBuildTemp
-            nimble path yaml redis typestates
-            if ($LASTEXITCODE -eq 0) {
-              break
-            }
-            Write-Warning "Attempt ${attempt}: nimble dependencies not yet complete; retrying..."
-          }
-          nimble path yaml redis typestates
-          if ($LASTEXITCODE -ne 0) {
-            throw "Required Nim dependencies (yaml, redis, typestates) are missing after nimble install"
-          }
-
-      - name: Compile native Windows binary
-        shell: powershell
-        run: |
-          nimble build -y -d:release
-          if ($LASTEXITCODE -ne 0) {
-            throw "nimble build failed with exit code $LASTEXITCODE"
-          }
-          New-Item -ItemType Directory -Force -Path dist\windows-amd64
-          Copy-Item -Force bin\rhizo.exe dist\windows-amd64\rhizo.exe
-          Copy-Item -Recurse -Force skills dist\windows-amd64\skills
-          Compress-Archive -Path dist\windows-amd64\* -DestinationPath dist\rhizo-windows-amd64.zip -Force
-
-      - name: Verify Windows zip package in clean environment
-        shell: powershell
-        run: |
-          Write-Host "=== [1/2] Verifying Windows zip in clean directory ==="
-          Expand-Archive -Path "dist/rhizo-windows-amd64.zip" -DestinationPath "C:\clean-rhizo-test" -Force
-          $helpOutput = & "C:\clean-rhizo-test\rhizo.exe" --help
-          Write-Host $helpOutput
-          if (-not ($helpOutput -match "Nim Native")) {
-            throw "rhizo.exe --help failed verification"
-          }
-          $secretOutput = & "C:\clean-rhizo-test\rhizo.exe" get-secret
-          Write-Host "Secret: $secretOutput"
-          if ([string]::IsNullOrWhiteSpace($secretOutput)) {
-            throw "rhizo.exe get-secret failed verification"
-          }
-          if (-not (Test-Path "C:\clean-rhizo-test\skills\rhizo\SKILL.md")) {
-            throw "rhizo-windows-amd64.zip missing skills\rhizo\SKILL.md"
-          }
-
-          Write-Host "=== [2/2] Validating Scoop manifest schema ==="
-          $scoopManifest = Get-Content -Raw "packaging/scoop/rhizo.json" | ConvertFrom-Json
-          if ($scoopManifest.architecture."64bit".bin -ne "rhizo.exe") {
-            throw "Invalid Scoop manifest binary target"
-          }
-          if (-not $scoopManifest.post_install) {
-            throw "Scoop manifest missing post_install hook"
-          }
-          Write-Host "Scoop manifest syntax verified successfully."
-
-      - name: Upload Windows artifacts
-        uses: actions/upload-artifact@v7
-        with:
-          name: windows-assets
-          path: |
-            dist/rhizo-windows-amd64.zip
-
   publish-release:
     name: Publish GitHub Release
-    needs: [build-linux, build-macos, build-windows]
+    needs: [build-linux, build-macos]
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -617,12 +505,6 @@ jobs:
           mkdir -p /tmp/macx64
           tar -xzf release-assets/${PKG_NAME}-darwin-amd64.tar.gz -C /tmp/macx64
           cp /tmp/macx64/${PKG_NAME} bin/binaries/${PKG_NAME}-darwin-x64
-
-          # Extract Windows x64
-          mkdir -p /tmp/win
-          unzip -o release-assets/${PKG_NAME}-windows-amd64.zip -d /tmp/win || true
-          cp /tmp/win/${PKG_NAME}.exe bin/binaries/${PKG_NAME}-win32-x64.exe
-          test -f bin/binaries/${PKG_NAME}-win32-x64.exe
 
           chmod 755 bin/binaries/* bin/run.js
           echo "Assembled fat-package binaries in bin/binaries/:"

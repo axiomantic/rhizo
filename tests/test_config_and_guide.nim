@@ -280,10 +280,12 @@ prefix = "stg:rhizo:"
 
 suite "Rhizo Guide Lifecycle Suite":
 
-  test "guide install, update in-place, uninstall, malformed fail-safe, check, and Section 8 invariants":
+  test "guide install, update in-place, uninstall, malformed fail-safe, check, and Rhizo-scoped invariants":
     let tmpDir = nextTmpDir("guide")
     defer: removeDir(tmpDir)
     let target = tmpDir / "AGENTS.md"
+
+    check GuideVersion == "v2.1"
 
     # Check missing
     let rChk1 = runRhizoInProcess(["guide", "check", target])
@@ -295,24 +297,28 @@ suite "Rhizo Guide Lifecycle Suite":
     check rInst.code == 0
     check rInst.outStr.contains("Created")
     let c1 = readFile(target)
-    check c1.contains("<!-- BEGIN RHIZO GUIDE [v2.0] -->")
+    check c1.contains("<!-- BEGIN RHIZO GUIDE [v2.1] -->")
     check c1.contains("<!-- END RHIZO GUIDE -->")
     check c1.contains("Rhizo Multi-Agent Coordination Guide")
+    check c1.contains("skills/rhizo/SKILL.md")
     check c1.contains("Single-Orchestrator Mutual Exclusion via Leader Leases")
-    check c1.contains("Deprecation of Aliases in Favor of Sovereign Handles & Capability Tags")
-    check c1.contains("### 8. Orchestrator Non-Implementation & Intake Gate")
-    check c1.contains("Pre-Authorized Directives & Active Fleet Fast-Path")
-    check c1.contains("Mandatory ask_question Tool Discipline")
-    check c1.contains("Project-Scoped Fleet Mandate")
+    check c1.contains("Sovereign Handles & Capability Tags")
+    check c1.contains("Orchestrator Non-Implementation & Intake Gate")
+    check c1.contains("Active Fleet Fast-Path")
+    check c1.contains("ask_question")
     check c1.contains("Dumping numbered multiple-choice lists (1, 2, 3) in raw chat text is STRICTLY PROHIBITED")
-    check c1.contains("Anti-Heuristic & Non-Arbitrary Decision Logic")
-    check c1.contains("Pillar 6")
-    check c1.contains("Six-Pillar")
     check c1.contains("Fresh Subagent Per Task")
     check c1.contains("Zero Cross-Task Reuse")
     check c1.contains("rhizo close")
-    check c1.contains("standing top-level windows / 'tmux' sessions, NEVER to recycling completed task subagents")
-    check c1.contains("Delta Re-Pump")
+    check c1.contains("standing top-level windows / `tmux` sessions, NEVER to recycling completed task subagents")
+    check c1.contains("Worker Autonomous Execution & Wakeup Discipline")
+    check c1.contains("Human Operator Absolute Override")
+    # Layer-scoped negative controls: no Vine/Garden duplication
+    check not c1.contains("Three-Key Gate")
+    check not c1.contains("Six-Pillar")
+    check not c1.contains("Pillar 6")
+    check not c1.contains("vine audit")
+    check not c1.contains("rift-snapshot")
     check not c1.contains("flight game")
     check not c1.contains("Five-Pillar")
     check not c1.contains("garden-swarm.json")
@@ -335,7 +341,7 @@ suite "Rhizo Guide Lifecycle Suite":
     check c2.contains("Keep this text intact!")
     check c2.contains("Keep this footer intact too!")
     check not c2.contains("Old outdated guide body")
-    check c2.contains("<!-- BEGIN RHIZO GUIDE [v2.0] -->")
+    check c2.contains("<!-- BEGIN RHIZO GUIDE [v2.1] -->")
 
     # Uninstall preserves custom notes
     let rUninst = runRhizoInProcess(["guide", "uninstall", target])
@@ -362,6 +368,51 @@ suite "Rhizo Guide Lifecycle Suite":
     check rBadUninst.code != 0
     check rBadUninst.combined.contains("Malformed")
     check readFile(target) == corrupted
+
+  test "autoSowGardenTask and autoHarvestGardenTask write seeds without creating or mutating ROADMAP.md":
+    let tmpDir = nextTmpDir("garden_decouple")
+    let binDir = tmpDir / "mockbin"
+    let projDir = tmpDir / "proj"
+    let noGardenDir = tmpDir / "no_garden"
+    createDir(binDir)
+    createDir(projDir / ".garden")
+    createDir(noGardenDir)
+
+    # Sentinel mock garden binary that mutates ROADMAP.md if invoked
+    let mockGarden = binDir / "garden"
+    let sentinelRoadmap = projDir / "ROADMAP.md"
+    writeFile(mockGarden, "#!/bin/sh\necho MUTATED >> " & quoteShell(sentinelRoadmap) & "\nexit 99\n")
+    setFilePermissions(mockGarden, {fpUserRead, fpUserWrite, fpUserExec})
+
+    let prevPath = getEnv("PATH", "")
+    putEnv("PATH", binDir & PathSep & prevPath)
+    defer:
+      putEnv("PATH", prevPath)
+      removeDir(tmpDir)
+
+    # Happy path: .garden exists, no ROADMAP.md created
+    autoSowGardenTask("task-sow-1", "Decouple Roadmap", @["ci", "guide"], projectDir = projDir)
+    let seed1Path = projDir / ".garden" / "seeds" / "task-sow-1.toml"
+    check fileExists(seed1Path)
+    let seed1 = readFile(seed1Path)
+    check seed1.contains("id = \"task-sow-1\"")
+    check seed1.contains("title = \"Decouple Roadmap\"")
+    check seed1.contains("status = \"DISPATCHED\"")
+    check not fileExists(sentinelRoadmap)
+
+    # Existing ROADMAP.md stays byte-for-byte untouched across sow & harvest
+    let originalRoadmap = "# Canonical Roadmap\nKeep untouched.\n"
+    writeFile(sentinelRoadmap, originalRoadmap)
+    autoSowGardenTask("task-sow-2", "Second Seed", projectDir = projDir)
+    autoHarvestGardenTask("task-sow-1", projectDir = projDir)
+    check fileExists(projDir / ".garden" / "seeds" / "task-sow-2.toml")
+    check readFile(seed1Path).contains("status = \"WOVEN\"")
+    check readFile(sentinelRoadmap) == originalRoadmap
+
+    # Negative control: without .garden directory, no seeds or ROADMAP.md created
+    autoSowGardenTask("task-noop", "No Garden", projectDir = noGardenDir)
+    check not dirExists(noGardenDir / ".garden")
+    check not fileExists(noGardenDir / "ROADMAP.md")
 
 suite "Rhizo Atomic Name Reservation, Open, Reset & Nuke Suite":
 
