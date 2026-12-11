@@ -8,9 +8,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Shared Global Journal Helper & Automatic Audit Trail (`src/journal.nim`, `src/rhizo.nim`, `tests/test_protocol_comprehensive.nim`)**:
+  - Added `src/journal.nim` with `getJournalPath*`, `truncatePreview*`, `isTestJournalContext*`, and `appendJournalEntry*` writing compact JSONL entries to `GARDEN_JOURNAL_PATH` or `~/.local/share/garden/journal.jsonl` (with `-d:inProcessTest` / test-prefix isolation) and best-effort Redis `XADD {pfx}journal MAXLEN ~ 5000` + `PUBLISH {pfx}events:monitor` emission.
+  - Emitted automatic journal audit entries across `rhizo open` (`agent_opened`), `rhizo close` (`agent_closed`), `rhizo sweep` / `rhizo router` (`agent_swept`), and `rhizo send` / `rhizo reply` / `rhizo task create` (`message_sent` with bounded `<= 500`-char `instructions` preview).
 - **Redis Pub/Sub Monitor Events (`scripts/register.lua`, `scripts/unregister.lua`, `scripts/status.lua`, `scripts/tag.lua`, `scripts/send_o2o.lua`, `scripts/multicast.lua`, `scripts/sweep.lua`, `scripts/strand.lua`, `tests/test_protocol_comprehensive.nim`)**:
   - Published structured JSON events to `{pfx}events:monitor` on successful mutation paths across agent (`register`, `unregister`, `status`, `tag`, `sweep`), message (`send`, `multicast`), and strand (`create`, `submit`, `update_gate`, `inspect`, `ratify`, `reject`, `weave`, `prune`, `sync_base` via shared `publish_monitor` helper) Lua scripts.
   - Added live Redis Pub/Sub monitor test coverage in `tests/test_protocol_comprehensive.nim` verifying `register`, `status`, and `unregister` events and negative-control silence on failed mutations.
+
+### Fixed
+- **Antigravity Session Liveness & Stale Keepalive Sweeping in `rhizo router` (`src/rhizo.nim`, `tests/test_protocol_comprehensive.nim`)**:
+  - Added `ConversationLiveness*`, `checkAntigravityConversationLiveness*`, and `shouldRouterSweepAgent*` to probe Antigravity language-server `GetConversation` endpoints with freshest-`last_seen` endpoint fallback and 30s per-agent liveness caching (`routerLivenessCache`).
+  - Updated `rhizo router` to unregister archived, missing, or `RHIZO_ROUTER_IDLE_TTL`-expired agents via `unregisterLua` and log `agent_swept` journal entries before renewing `heartbeat:` or `listener:` keys.
 
 ### Changed
 - **CI, Release & README Platform Scope (`.github/workflows/ci.yml`, `.github/workflows/release.yml`, `README.md`)**:

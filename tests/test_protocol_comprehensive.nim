@@ -7,7 +7,7 @@ import tripwire/plugins/osproc as nfos
 import tripwire/plugins/httpclient as hf
 import ./plugins/redis_tripwire
 import std/[os, osproc, strutils, json, options, times, net, asyncdispatch, unittest]
-import config, redis, guide, routing, session_crypto, rhizo
+import config, redis, guide, routing, session_crypto, journal, rhizo
 import ./test_helpers
 
 let initialWorkingDir = getCurrentDir()
@@ -713,4 +713,253 @@ suite "Rhizo Lifecycle Hooks, Agy Ear, Audit Tickets & Routing CLI Suite":
       check rSetupHelp.outStr.contains("--daemon")
 
       try: setCurrentDir(initialWorkingDir) except CatchableError: discard
-      try: removeDir(testTmpRoot) except CatchableError: discard
+
+var livenessPortChan: Channel[int]
+livenessPortChan.open()
+
+proc runMockAgyLivenessServer(maxRequests: int) {.thread.} =
+  var srv = newSocket()
+  srv.setSockOpt(OptReuseAddr, true)
+  srv.bindAddr(Port(0), "127.0.0.1")
+  srv.listen()
+  let (_, boundPort) = srv.getLocalAddr()
+  livenessPortChan.send(int(boundPort))
+  try:
+    for _ in 0 ..< maxRequests:
+      var client: Socket = nil
+      srv.accept(client)
+      try:
+        var reqHead = ""
+        while true:
+          let line = client.recvLine()
+          if line == "" or line == "\r\n":
+            break
+          reqHead.add(line & "\n")
+        var contentLen = 0
+        for hLine in reqHead.splitLines():
+          let lower = hLine.toLowerAscii()
+          if lower.startsWith("content-length:"):
+            try: contentLen = parseInt(hLine.split(':', 1)[1].strip())
+            except ValueError: discard
+        var reqBody = ""
+        if contentLen > 0:
+          reqBody = client.recv(contentLen)
+
+        let headLower = reqHead.toLowerAscii()
+        let pathOk = reqHead.startsWith("POST /product.v1.ConversationService/GetConversation ")
+        let protoOk = "connect-protocol-version: 1" in headLower
+        let csrfOk = "x-antigravity-csrf-token: test-csrf" in headLower
+
+        var statusLine = "200 OK"
+        var respBody = "{}"
+        if not (pathOk and protoOk and csrfOk):
+          statusLine = "400 Bad Request"
+          respBody = "{\"error\":\"missing_headers_or_path\"}"
+        else:
+          let parsed = parseJson(reqBody)
+          let cid = parsed.getOrDefault("conversationId").getStr("")
+          if cid == "conv-alive":
+            statusLine = "200 OK"
+            respBody = "{\"conversationId\":\"conv-alive\",\"annotations\":{\"archived\":false}}"
+          elif cid == "conv-archived":
+            statusLine = "200 OK"
+            respBody = "{\"conversationId\":\"conv-archived\",\"annotations\":{\"archived\":true}}"
+          elif cid == "conv-missing":
+            statusLine = "404 Not Found"
+            respBody = "{\"code\":\"not_found\",\"message\":\"conversation not found\"}"
+          else:
+            statusLine = "500 Internal Server Error"
+            respBody = "{\"error\":\"internal\"}"
+
+        let httpResp = "HTTP/1.1 " & statusLine & "\r\n" &
+                       "Content-Type: application/json\r\n" &
+                       "Content-Length: " & $respBody.len & "\r\n" &
+                       "Connection: close\r\n\r\n" & respBody
+        client.send(httpResp)
+      finally:
+        try: client.close() except CatchableError: discard
+  finally:
+    try: srv.close() except CatchableError: discard
+
+suite "Rhizo Router Liveness & Global Journal Audit Trail Suite":
+
+  test "checkAntigravityConversationLiveness handles alive, archived, not_found, 5xx, and refused port; shouldRouterSweepAgent covers all branches":
+    sandbox:
+      allow(hf.httpclientPluginInstance)
+      var thr: Thread[int]
+      createThread(thr, runMockAgyLivenessServer, 4)
+      let port = livenessPortChan.recv()
+      let lsAddr = "127.0.0.1:" & $port
+
+      check checkAntigravityConversationLiveness(lsAddr, "test-csrf", "conv-alive", 2000) == clAlive
+      check checkAntigravityConversationLiveness(lsAddr, "test-csrf", "conv-archived", 2000) == clArchived
+      check checkAntigravityConversationLiveness(lsAddr, "test-csrf", "conv-missing", 2000) == clNotFound
+      check checkAntigravityConversationLiveness(lsAddr, "test-csrf", "conv-err", 2000) == clUnreachable
+
+      joinThread(thr)
+      # Closed port -> connection refused -> clUnreachable
+      check checkAntigravityConversationLiveness(lsAddr, "test-csrf", "conv-alive", 1000) == clUnreachable
+      check checkAntigravityConversationLiveness("", "test-csrf", "conv-alive", 1000) == clUnreachable
+      check checkAntigravityConversationLiveness(lsAddr, "test-csrf", "", 1000) == clUnreachable
+
+    # Pure sweep decision helper branches including negative controls
+    check shouldRouterSweepAgent(clArchived, 1000, 1005, 86400) == (true, "conversation_archived")
+    check shouldRouterSweepAgent(clNotFound, 1000, 1005, 86400) == (true, "conversation_not_found")
+    check shouldRouterSweepAgent(clUnreachable, 1000, 1000 + 86401, 86400) == (true, "router_idle_expired")
+    # Negative controls: unreachable within TTL, zero lastSeen, and alive even if old
+    check shouldRouterSweepAgent(clUnreachable, 1000, 1000 + 86400, 86400) == (false, "")
+    check shouldRouterSweepAgent(clUnreachable, 0, 200000, 86400) == (false, "")
+    check shouldRouterSweepAgent(clAlive, 1000, 1000 + 999999, 86400) == (false, "")
+
+  test "appendJournalEntry schema, transcript lookup, Redis XADD/PUBLISH, and automatic CLI audit trail":
+    sandbox:
+      allow(redisPluginInstance)
+      allow(nfos.osprocPluginInstance)
+      let tmpHome = nextTmpDir("journal_audit")
+      let saved = saveAndInitProtoEnv(tmpHome, "journal_proj")
+      let prevJournalEnv = getEnv("GARDEN_JOURNAL_PATH", "")
+      let hadJournalEnv = existsEnv("GARDEN_JOURNAL_PATH")
+      let journalPath = tmpHome / "nested" / "journal.jsonl"
+      defer:
+        if hadJournalEnv: putEnv("GARDEN_JOURNAL_PATH", prevJournalEnv)
+        else: delEnv("GARDEN_JOURNAL_PATH")
+        restoreProtoEnv(saved)
+        try: removeDir(tmpHome) except CatchableError: discard
+        try: removeDir(testTmpRoot) except CatchableError: discard
+
+      # 1. Negative control: without GARDEN_JOURNAL_PATH in test mode, real ~/.local/share/garden/journal.jsonl is untouched
+      delEnv("GARDEN_JOURNAL_PATH")
+      let defaultPathInFakeHome = tmpHome / ".local" / "share" / "garden" / "journal.jsonl"
+      check getJournalPath() == defaultPathInFakeHome
+      appendJournalEntry("agent_opened", "rhizo", "journal_proj", agent = "ignored_bot", redisUrl = testRedisUrl, redisPrefix = testPrefix)
+      check not fileExists(defaultPathInFakeHome)
+
+      # 2. Explicit GARDEN_JOURNAL_PATH: schema fields, transcript_path derivation, and Redis XADD
+      putEnv("GARDEN_JOURNAL_PATH", journalPath)
+      check getJournalPath() == journalPath
+
+      let transcriptDir = tmpHome / ".gemini" / "antigravity" / "brain" / "conv-j1" / ".system_generated" / "logs"
+      createDir(transcriptDir)
+      let transcriptFile = transcriptDir / "transcript.jsonl"
+      writeFile(transcriptFile, "{\"turn\":1}\n")
+
+      appendJournalEntry(
+        event = "custom_event",
+        source = "rhizo",
+        project = "journal_proj",
+        taskId = "task-j0",
+        seedId = "seed-j0",
+        agent = "j_helper",
+        auditor = "j_aud",
+        harness = "antigravity",
+        conversationId = "conv-j1",
+        summary = "Direct journal test",
+        details = %*{"instructions": truncatePreview("x".repeat(600), 500)},
+        redisUrl = testRedisUrl,
+        redisPrefix = testPrefix
+      )
+      check fileExists(journalPath)
+      let directLines = readFile(journalPath).strip().splitLines()
+      check directLines.len == 1
+      let j0 = parseJson(directLines[0])
+      check j0["ts"].getStr().endsWith("Z")
+      check j0["epoch"].getBiggestInt() > 0
+      check j0["event"].getStr() == "custom_event"
+      check j0["source"].getStr() == "rhizo"
+      check j0["project"].getStr() == "journal_proj"
+      check j0["task_id"].getStr() == "task-j0"
+      check j0["seed_id"].getStr() == "seed-j0"
+      check j0["agent"].getStr() == "j_helper"
+      check j0["auditor"].getStr() == "j_aud"
+      check j0["harness"].getStr() == "antigravity"
+      check j0["conversation_id"].getStr() == "conv-j1"
+      check j0["transcript_path"].getStr() == transcriptFile
+      check j0["summary"].getStr() == "Direct journal test"
+      check j0["details"]["instructions"].getStr().len == 500
+      check j0["details"]["instructions"].getStr().endsWith("...")
+
+      var rClient = openRedisClient(testRedisUrl)
+      defer: (try: rClient.close() except CatchableError: discard)
+      check rClient.xlen(testPrefix & "journal") >= 1
+
+      # 3. Automatic CLI audit trail: open, send, reply, task create, close, sweep (dry-run vs real)
+      check runRhizoInProcess(["open", "j_alice", "worker"]).code == 0
+      check runRhizoInProcess(["open", "j_bob", "worker"]).code == 0
+
+      let longBody = "Instruction: " & "a".repeat(620)
+      check runRhizoInProcess([
+        "send", "--to", "j_bob", "--from", "j_alice",
+        "--subject", "Long Task", "--body", longBody, "--task-id", "task-j1"
+      ]).code == 0
+
+      check runRhizoInProcess([
+        "reply", "--to", "j_alice", "--from", "j_bob",
+        "--subject", "Re: Long Task", "--body", "Completed"
+      ]).code == 0
+
+      let longSpec = "Spec: " & "b".repeat(620)
+      check runRhizoInProcess([
+        "task", "create", "task-j2", "--title", "Queued Job",
+        "--spec", longSpec, "--target", "j_bob"
+      ]).code == 0
+
+      check runRhizoInProcess(["close", "j_bob"]).code == 0
+
+      # Dry-run sweep must NOT emit agent_swept
+      discard rClient.del(@[testPrefix & "heartbeat:j_alice"])
+      let lineCountBeforeDrySweep = readFile(journalPath).strip().splitLines().len
+      check runRhizoInProcess(["sweep", "--dry-run"]).code == 0
+      check readFile(journalPath).strip().splitLines().len == lineCountBeforeDrySweep
+
+      # Real sweep emits agent_swept for j_alice
+      check runRhizoInProcess(["sweep"]).code == 0
+
+      let allLines = readFile(journalPath).strip().splitLines()
+      var sawOpenedAlice = false
+      var sawOpenedBob = false
+      var sawSendMsg = false
+      var sawReplyMsg = false
+      var sawTaskCreateMsg = false
+      var sawClosedBob = false
+      var sawSweptAlice = false
+      for ln in allLines:
+        let node = parseJson(ln)
+        let ev = node["event"].getStr()
+        if ev == "agent_opened" and node["agent"].getStr() == "j_alice":
+          sawOpenedAlice = true
+        elif ev == "agent_opened" and node["agent"].getStr() == "j_bob":
+          sawOpenedBob = true
+        elif ev == "message_sent":
+          let det = node["details"]
+          let instr = det["instructions"].getStr()
+          check instr.len <= 500
+          if det["subject"].getStr() == "Long Task" and det["task_id"].getStr() == "task-j1":
+            check det["from"].getStr() == "j_alice"
+            check det["to"].getStr() == "j_bob"
+            check det["recipients"].len == 1
+            check det["recipients"][0].getStr() == "j_bob"
+            check instr.len == 500
+            check instr.endsWith("...")
+            sawSendMsg = true
+          elif det["subject"].getStr() == "Re: Long Task":
+            check det["from"].getStr() == "j_bob"
+            check det["to"].getStr() == "j_alice"
+            sawReplyMsg = true
+          elif det["task_id"].getStr() == "task-j2":
+            check det["subject"].getStr() == "Queued Job"
+            check det["to"].getStr() == "j_bob"
+            check instr.len == 500
+            check instr.endsWith("...")
+            sawTaskCreateMsg = true
+        elif ev == "agent_closed" and node["agent"].getStr() == "j_bob":
+          sawClosedBob = true
+        elif ev == "agent_swept" and node["agent"].getStr() == "j_alice":
+          sawSweptAlice = true
+
+      check sawOpenedAlice
+      check sawOpenedBob
+      check sawSendMsg
+      check sawReplyMsg
+      check sawTaskCreateMsg
+      check sawClosedBob
+      check sawSweptAlice

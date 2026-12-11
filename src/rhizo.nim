@@ -4,11 +4,11 @@
 
 import std/[
   os, osproc, strutils, json, openssl, sha1, terminal,
-  times, random, options, base64, tables, strtabs, sets, nativesockets, sequtils
+  times, random, options, base64, tables, strtabs, sets, nativesockets, sequtils, algorithm
 ]
 when defined(posix):
   import posix
-import config, redis, guide, routing, lexicon, update, changelog_data, upgrade_notify, session_crypto, std/[net, asyncdispatch, httpclient]
+import config, redis, guide, routing, lexicon, update, changelog_data, upgrade_notify, session_crypto, journal, std/[net, asyncdispatch, httpclient]
 
 when defined(inProcessTest):
   template quit(code: int = 0) = testQuit(code)
@@ -1900,13 +1900,35 @@ proc doUnregister*(cfg: RhizoConfig, name: string): string =
   if sid.len > 0:
     removeLocalSessionMapping(sid)
     removeRedisSessionMapping(cfg, sid, normName)
+  var closedProj = cfg.project
+  var closedHarness = detectHarness(cfg)
+  var closedConvId = ""
   try:
     var client = openRedisClient(cfg.redisUrl)
     defer: (try: client.close() except CatchableError: discard)
+    let p = client.hGet(cfg.prefix & "agent:" & normName, "project")
+    if p != redisNil and p.len > 0: closedProj = p
+    let h = client.hGet(cfg.prefix & "agent:" & normName, "harness")
+    if h != redisNil and h.len > 0: closedHarness = h
+    let c = client.hGet(cfg.prefix & "agent:" & normName, "agy_conversation_id")
+    if c != redisNil and c.len > 0: closedConvId = c
     discard client.del(@[cfg.prefix & "listener:" & normName])
   except CatchableError:
     discard
-  return runLuaScript(cfg.redisUrl, unregisterLua, unregisterSha, [cfg.prefix, normName])
+  result = runLuaScript(cfg.redisUrl, unregisterLua, unregisterSha, [cfg.prefix, normName])
+  if result == "OK":
+    appendJournalEntry(
+      event = "agent_closed",
+      source = "rhizo",
+      project = closedProj,
+      agent = normName,
+      harness = closedHarness,
+      conversationId = closedConvId,
+      summary = "Closed agent @" & normName,
+      details = newJNull(),
+      redisUrl = cfg.redisUrl,
+      redisPrefix = cfg.prefix
+    )
 
 proc cleanupOldTmpFiles*() =
   let tmpDir = getHomeDir() / ".config" / "rhizo" / "tmp"
@@ -2363,6 +2385,28 @@ proc doOpen*(cfg: RhizoConfig, optName, optTags: string, rearmListen: bool = fal
 
   let harness = detectHarness(cfg)
   discard syncSessionRegistry(client, cfg, name, sid, harness, explicitBind = true)
+  var openConvId = getEnv("ANTIGRAVITY_CONVERSATION_ID", "").strip()
+  if openConvId.len == 0 and sid.startsWith("agy:"):
+    openConvId = sid[4..^1].strip()
+  if openConvId.len == 0:
+    try:
+      let rConv = client.hGet(cfg.prefix & "agent:" & name, "agy_conversation_id")
+      if rConv != redisNil and rConv.len > 0:
+        openConvId = rConv.strip()
+    except CatchableError:
+      discard
+  appendJournalEntry(
+    event = "agent_opened",
+    source = "rhizo",
+    project = cfg.project,
+    agent = name,
+    harness = harness,
+    conversationId = openConvId,
+    summary = "Opened agent @" & name & " (project: " & cfg.project & ", harness: " & harness & ")",
+    details = %*{"tags": tags, "role": role, "session_id": sid},
+    redisUrl = cfg.redisUrl,
+    redisPrefix = cfg.prefix
+  )
   if harness == "antigravity" and not rearmListen and getEnv("RHIZO_EAR_DISABLED", "") notin ["1", "true", "yes"] and getEnv("PYTEST_CURRENT_TEST", "").len == 0:
     discard ensureAgyEarAlive(cfg, name, client)
 
@@ -2897,6 +2941,38 @@ proc doSend*(cfg: RhizoConfig, toAgent, msgType, fromAgent, subject, body: strin
 
   # Record out-of-band audit trail event
   doAuditLog(cfg, normFrom, "message.send", id & " -> " & (if resolvedTo.len > 0: resolvedTo else: target) & " [" & msgType & "] " & subject)
+
+  let jRecipientLabel = if isTargetMulticast: target else: resolvedTo
+  var jRecipientsArr = newJArray()
+  if isTargetMulticast:
+    for part in target.split(','):
+      let cleanP = part.strip()
+      if cleanP.len > 0:
+        jRecipientsArr.add(%cleanP)
+  elif resolvedTo.len > 0:
+    jRecipientsArr.add(%resolvedTo)
+  appendJournalEntry(
+    event = "message_sent",
+    source = "rhizo",
+    project = cfg.project,
+    taskId = effectiveTaskId,
+    agent = normFrom,
+    harness = detectHarness(cfg),
+    conversationId = getEnv("ANTIGRAVITY_CONVERSATION_ID", "").strip(),
+    summary = (if normFrom.len > 0: normFrom else: "unknown") & " -> " & jRecipientLabel & ": " & subject,
+    details = %*{
+      "from": normFrom,
+      "to": jRecipientLabel,
+      "recipients": jRecipientsArr,
+      "subject": subject,
+      "task_id": effectiveTaskId,
+      "msg_type": msgType,
+      "msg_id": id,
+      "instructions": truncatePreview(body, 500)
+    },
+    redisUrl = cfg.redisUrl,
+    redisPrefix = cfg.prefix
+  )
 
   if echoResult and not rearmListen:
     if format == "raw":
@@ -3836,6 +3912,79 @@ proc doListen*(cfg: RhizoConfig, name: string, timeoutSec: int = -1, notify: boo
     except CatchableError:
       discard
 
+type
+  ConversationLiveness* = enum
+    clAlive, clArchived, clNotFound, clUnreachable
+
+  RouterAgentCandidate = object
+    name: string
+    project: string
+    harness: string
+    convId: string
+    sid: string
+    lsAddr: string
+    csrfToken: string
+    lastSeen: int64
+
+  AgyEndpointCandidate = object
+    lsAddr: string
+    csrfToken: string
+    lastSeen: int64
+
+proc checkAntigravityConversationLiveness*(lsAddr, csrfToken, convId: string, timeoutMs: int = 2000): ConversationLiveness =
+  let cleanAddr = lsAddr.strip()
+  let cleanConv = convId.strip()
+  if cleanAddr.len == 0 or cleanConv.len == 0:
+    return clUnreachable
+
+  let baseUrl = if cleanAddr.startsWith("http://") or cleanAddr.startsWith("https://"):
+                  cleanAddr.strip(leading = false, trailing = true, chars = {'/'})
+                else:
+                  "http://" & cleanAddr.strip(leading = false, trailing = true, chars = {'/'})
+  let url = baseUrl & "/product.v1.ConversationService/GetConversation"
+  let reqBody = $(%*{"conversationId": cleanConv})
+  let hdrs = newHttpHeaders([
+    ("Content-Type", "application/json"),
+    ("Connect-Protocol-Version", "1"),
+    ("x-antigravity-csrf-token", csrfToken.strip())
+  ])
+
+  var client = newHttpClient(timeout = timeoutMs)
+  defer:
+    try: client.close() except CatchableError: discard
+
+  try:
+    let resp = client.request(url, httpMethod = HttpPost, body = reqBody, headers = hdrs)
+    let respBody = resp.body
+    if resp.code == Http200:
+      try:
+        let node = parseJson(respBody)
+        if node.kind == JObject and node.hasKey("annotations") and node["annotations"].kind == JObject:
+          if node["annotations"].getOrDefault("archived").getBool(false):
+            return clArchived
+      except CatchableError:
+        discard
+      return clAlive
+    elif resp.code == Http404 or "not_found" in respBody or "NOT_FOUND" in respBody:
+      return clNotFound
+    else:
+      return clUnreachable
+  except CatchableError:
+    return clUnreachable
+
+proc shouldRouterSweepAgent*(liveness: ConversationLiveness, lastSeen, nowEpoch, idleTtlSec: int64): tuple[sweep: bool, reason: string] =
+  case liveness
+  of clArchived:
+    return (true, "conversation_archived")
+  of clNotFound:
+    return (true, "conversation_not_found")
+  of clUnreachable:
+    if lastSeen > 0 and (nowEpoch - lastSeen) > idleTtlSec:
+      return (true, "router_idle_expired")
+    return (false, "")
+  of clAlive:
+    return (false, "")
+
 proc doRouter*(cfg: RhizoConfig, action: string = "start", daemon: bool = false, harnessParam: string = "", stdoutMode: bool = false, isJson: bool = false) =
   var client = openRedisClient(cfg.redisUrl)
   defer: (try: client.close() except CatchableError: discard)
@@ -4011,6 +4160,11 @@ proc doRouter*(cfg: RhizoConfig, action: string = "start", daemon: bool = false,
 
   let secret = getSecret(cfg)
   let suppressAck = getEnv("RHIZO_SUPPRESS_ACK_WAKE", "1") in ["1", "true", "yes"]
+  let routerIdleTtl = block:
+    let rawTtl = getEnv("RHIZO_ROUTER_IDLE_TTL", "86400").strip()
+    let parsedTtl = try: parseBiggestInt(rawTtl) except ValueError: 86400'i64
+    if parsedTtl > 0: parsedTtl else: 86400'i64
+  var routerLivenessCache = initTable[string, tuple[liveness: ConversationLiveness, checkedAt: int64, convId: string]]()
 
   var reconnectRemaining = 60
   var roundRobinOffset = 0
@@ -4024,11 +4178,15 @@ proc doRouter*(cfg: RhizoConfig, action: string = "start", daemon: bool = false,
       if not reconnectRedisClient(cfg.redisUrl, client, reconnectRemaining, true):
         continue
 
-    # 2. Discover agents on this machine
+    # 2. Discover agents on this machine and freshest Antigravity endpoints
+    var candidates: seq[RouterAgentCandidate] = @[]
+    var rawEndpoints: seq[AgyEndpointCandidate] = @[]
+    var activeSet = initHashSet[string]()
     var routedAgents: seq[string] = @[]
     try:
       let acts = client.sMembers(cfg.prefix & "active_agents")
       for a in acts:
+        activeSet.incl(a)
         let aKey = cfg.prefix & "agent:" & a
         let aMid = client.hGet(aKey, "machine_id")
         let aHost = client.hGet(aKey, "host")
@@ -4036,15 +4194,163 @@ proc doRouter*(cfg: RhizoConfig, action: string = "start", daemon: bool = false,
           let aConv = client.hGet(aKey, "agy_conversation_id")
           let aHarn = client.hGet(aKey, "harness")
           let aSid = client.hGet(aKey, "session_id")
-          if (aConv != redisNil and aConv.len > 0) or
-             (stdoutMode and (aHarn in ["opencode", "pi"] or (aSid != redisNil and aSid.len > 0))) or
-             (harnessParam.len > 0 and aHarn == harnessParam):
-            routedAgents.add(a)
+          let aProj = client.hGet(aKey, "project")
+          let aLsAddr = client.hGet(aKey, "agy_ls_address")
+          let aCsrf = client.hGet(aKey, "agy_csrf_token")
+          let aLastSeenStr = client.hGet(aKey, "last_seen")
+          let aUpdatedStr = client.hGet(aKey, "updated_at")
+
+          let cleanConv = if aConv != redisNil: aConv.strip() else: ""
+          let cleanHarn = if aHarn != redisNil: aHarn.strip() else: ""
+          let cleanSid = if aSid != redisNil: aSid.strip() else: ""
+          let cleanProj = if aProj != redisNil: aProj.strip() else: ""
+          let cleanLs = if aLsAddr != redisNil: aLsAddr.strip() else: ""
+          let cleanCsrf = if aCsrf != redisNil: aCsrf.strip() else: ""
+          var lsEpoch: int64 = 0
+          if aLastSeenStr != redisNil and aLastSeenStr.strip().len > 0:
+            lsEpoch = parseIsoOrUnix(aLastSeenStr.strip())
+          elif aUpdatedStr != redisNil and aUpdatedStr.strip().len > 0:
+            lsEpoch = parseIsoOrUnix(aUpdatedStr.strip())
+
+          if cleanLs.len > 0 and cleanCsrf.len > 0:
+            rawEndpoints.add(AgyEndpointCandidate(lsAddr: cleanLs, csrfToken: cleanCsrf, lastSeen: lsEpoch))
+
+          if cleanConv.len > 0 or
+             (stdoutMode and (cleanHarn in ["opencode", "pi"] or cleanSid.len > 0)) or
+             (harnessParam.len > 0 and cleanHarn == harnessParam):
+            candidates.add(RouterAgentCandidate(
+              name: a,
+              project: cleanProj,
+              harness: cleanHarn,
+              convId: cleanConv,
+              sid: cleanSid,
+              lsAddr: cleanLs,
+              csrfToken: cleanCsrf,
+              lastSeen: lsEpoch
+            ))
     except CatchableError:
       discard
 
-    # 3. For each routed agent, maintain heartbeat & listener lock
-    for aName in routedAgents:
+    # Prune cache entries for agents no longer active
+    var staleCacheKeys: seq[string] = @[]
+    for k in routerLivenessCache.keys:
+      if k notin activeSet:
+        staleCacheKeys.add(k)
+    for k in staleCacheKeys:
+      routerLivenessCache.del(k)
+
+    # Sort agent endpoints by last_seen descending, then append host/env fallbacks, deduplicated
+    rawEndpoints.sort(proc(a, b: AgyEndpointCandidate): int = cmp(b.lastSeen, a.lastSeen))
+    try:
+      let hLs = client.hGet(cfg.prefix & "agy_host:" & myMid, "ls_address")
+      let hCsrf = client.hGet(cfg.prefix & "agy_host:" & myMid, "csrf_token")
+      if hLs != redisNil and hLs.strip().len > 0 and hCsrf != redisNil and hCsrf.strip().len > 0:
+        rawEndpoints.add(AgyEndpointCandidate(lsAddr: hLs.strip(), csrfToken: hCsrf.strip(), lastSeen: 0))
+    except CatchableError:
+      discard
+    let envLs = getEnv("ANTIGRAVITY_LS_ADDRESS", "").strip()
+    let envCsrf = getEnv("ANTIGRAVITY_CSRF_TOKEN", "").strip()
+    if envLs.len > 0 and envCsrf.len > 0:
+      rawEndpoints.add(AgyEndpointCandidate(lsAddr: envLs, csrfToken: envCsrf, lastSeen: 0))
+
+    var endpointCandidates: seq[AgyEndpointCandidate] = @[]
+    var seenEpKeys = initHashSet[string]()
+    for ep in rawEndpoints:
+      let k = ep.lsAddr & "|" & ep.csrfToken
+      if k notin seenEpKeys:
+        seenEpKeys.incl(k)
+        endpointCandidates.add(ep)
+
+    # 3. Verify liveness & sweep archived/stale agents before renewing heartbeat/listener
+    let nowEpoch = getTime().toUnix()
+    var deadEndpoints = initHashSet[string]()
+    var knownReachableEndpoint: tuple[lsAddr: string, csrfToken: string, valid: bool] = ("", "", false)
+
+    for cand in candidates:
+      let aName = cand.name
+      var shouldSweep = false
+      var sweepReason = ""
+
+      if cand.convId.len > 0:
+        var liveness = clUnreachable
+        var haveCached = false
+        if routerLivenessCache.hasKey(aName):
+          let cached = routerLivenessCache[aName]
+          if cached.convId == cand.convId and (nowEpoch - cached.checkedAt) < 30:
+            liveness = cached.liveness
+            haveCached = true
+
+        if not haveCached:
+          if cand.lsAddr.len > 0 and cand.csrfToken.len > 0:
+            let epKey = cand.lsAddr & "|" & cand.csrfToken
+            if epKey notin deadEndpoints:
+              liveness = checkAntigravityConversationLiveness(cand.lsAddr, cand.csrfToken, cand.convId)
+              if liveness == clUnreachable:
+                deadEndpoints.incl(epKey)
+              elif not knownReachableEndpoint.valid:
+                knownReachableEndpoint = (cand.lsAddr, cand.csrfToken, true)
+
+          if liveness == clUnreachable:
+            if knownReachableEndpoint.valid:
+              liveness = checkAntigravityConversationLiveness(knownReachableEndpoint.lsAddr, knownReachableEndpoint.csrfToken, cand.convId)
+            else:
+              for ep in endpointCandidates:
+                let epKey = ep.lsAddr & "|" & ep.csrfToken
+                if epKey in deadEndpoints:
+                  continue
+                let probe = checkAntigravityConversationLiveness(ep.lsAddr, ep.csrfToken, cand.convId)
+                if probe != clUnreachable:
+                  liveness = probe
+                  knownReachableEndpoint = (ep.lsAddr, ep.csrfToken, true)
+                  break
+                else:
+                  deadEndpoints.incl(epKey)
+
+          routerLivenessCache[aName] = (liveness: liveness, checkedAt: nowEpoch, convId: cand.convId)
+
+        let decision = shouldRouterSweepAgent(liveness, cand.lastSeen, nowEpoch, routerIdleTtl)
+        shouldSweep = decision.sweep
+        sweepReason = decision.reason
+      else:
+        if cand.lastSeen > 0 and (nowEpoch - cand.lastSeen) > routerIdleTtl:
+          var hasLiveNonRouterListener = false
+          try:
+            let currL = client.get(cfg.prefix & "listener:" & aName)
+            if currL != redisNil and currL.len > 0:
+              let lNode = parseJson(currL)
+              let lPid = lNode.getOrDefault("pid").getInt(0)
+              let lMid = lNode.getOrDefault("machine_id").getStr("")
+              let lHost = lNode.getOrDefault("host").getStr("")
+              let lMode = lNode.getOrDefault("mode").getStr("")
+              if lMode != "router" and lPid > 0 and isPidAlive(lPid, lMid, lHost):
+                hasLiveNonRouterListener = true
+          except CatchableError:
+            discard
+          if not hasLiveNonRouterListener:
+            shouldSweep = true
+            sweepReason = "router_idle_expired"
+
+      if shouldSweep:
+        try:
+          discard runLuaScript(cfg.redisUrl, unregisterLua, unregisterSha, [cfg.prefix, aName])
+          routerLivenessCache.del(aName)
+          appendJournalEntry(
+            event = "agent_swept",
+            source = "rhizo",
+            project = if cand.project.len > 0: cand.project else: cfg.project,
+            agent = aName,
+            harness = cand.harness,
+            conversationId = cand.convId,
+            summary = "Router swept agent @" & aName & " (" & sweepReason & ")",
+            details = %*{"reason": sweepReason, "by": "router", "last_seen": cand.lastSeen},
+            redisUrl = cfg.redisUrl,
+            redisPrefix = cfg.prefix
+          )
+        except CatchableError:
+          discard
+        continue
+
+      routedAgents.add(aName)
       try:
         discard client.setEx(cfg.prefix & "heartbeat:" & aName, 300, "1")
         let currL = client.get(cfg.prefix & "listener:" & aName)
@@ -5434,6 +5740,20 @@ proc doSweep*(cfg: RhizoConfig, dryRun: bool = false, rawOutput: bool = false, t
   except CatchableError as e:
     stderr.writeLine("Error parsing sweep results: " & e.msg)
     quit(1)
+
+  if not dryRun and prunedAgents.len > 0:
+    let sweepProj = if targetProject.len > 0 and targetProject != "*": targetProject else: cfg.project
+    for aName in prunedAgents:
+      appendJournalEntry(
+        event = "agent_swept",
+        source = "rhizo",
+        project = sweepProj,
+        agent = aName,
+        summary = "Swept dead agent @" & aName & " (heartbeat expired)",
+        details = %*{"reason": "heartbeat_expired", "by": "sweep"},
+        redisUrl = cfg.redisUrl,
+        redisPrefix = cfg.prefix
+      )
 
   if rawOutput:
     var msg = "Pruned " & $prunedAgents.len & " dead agents, " & $prunedListeners.len & " stale listeners."
@@ -11061,6 +11381,31 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
         quit(1)
       doAuditLog(cfg, getActiveAgentName(cfg, fallbackDefault = true), "task.create", taskId & " - " & title)
       autoSowGardenTask(taskId, title)
+      let taskCreator = getActiveAgentName(cfg, fallbackDefault = true)
+      let taskRecipient = if target.len > 0: target else: "queue"
+      var taskRecipArr = newJArray()
+      taskRecipArr.add(%taskRecipient)
+      appendJournalEntry(
+        event = "message_sent",
+        source = "rhizo",
+        project = cfg.project,
+        taskId = taskId,
+        agent = taskCreator,
+        harness = detectHarness(cfg),
+        conversationId = getEnv("ANTIGRAVITY_CONVERSATION_ID", "").strip(),
+        summary = "Created task " & taskId & (if title.len > 0: ": " & title else: ""),
+        details = %*{
+          "from": taskCreator,
+          "to": taskRecipient,
+          "recipients": taskRecipArr,
+          "subject": title,
+          "task_id": taskId,
+          "instructions": truncatePreview(if spec.len > 0: spec else: deliverable, 500),
+          "kind": "task_create"
+        },
+        redisUrl = cfg.redisUrl,
+        redisPrefix = cfg.prefix
+      )
       try:
         let node = parseJson(res)
         let st = node.getOrDefault("state").getStr("QUEUED")
