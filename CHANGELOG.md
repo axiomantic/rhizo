@@ -15,6 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Extracted `findGardenDir` and removed automatic `garden roadmap --sync` invocations from `autoSowGardenTask` and `autoHarvestGardenTask` so `.garden/seeds/<id>.toml` updates no longer mutate canonical trunk `ROADMAP.md`.
 - **Layer-Scoped Standalone `AGENTS.md` Guide (`src/guide.nim`, `AGENTS.md`, compiled rule files, `tests/test_config_and_guide.nim`)**:
   - Bumped `GuideVersion*` to `v2.1` and tightened `CanonicalGuideContent*` strictly to Rhizo's layer with a pointer to `skills/rhizo/SKILL.md`, removing duplicated Vine Three-Key and Garden Six-Pillar prose and updating guide lifecycle tests.
+- **Cross-Repo Guide Sync (`AGENTS.md`)**:
+  - Synchronized the cross-installed Vine (`v1.9`) and Garden (`v2.9`) guide blocks in `AGENTS.md` alongside `RHIZO GUIDE [v2.1]`.
 
 ## [0.2.39] - 2026-12-10
 
