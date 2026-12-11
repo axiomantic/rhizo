@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.40] - 2026-12-11
+
 ### Added
 - **Shared Global Journal Helper & Automatic Audit Trail (`src/journal.nim`, `src/rhizo.nim`, `tests/test_protocol_comprehensive.nim`)**:
   - Added `src/journal.nim` with `getJournalPath*`, `truncatePreview*`, `isTestJournalContext*`, and `appendJournalEntry*` writing compact JSONL entries to `GARDEN_JOURNAL_PATH` or `~/.local/share/garden/journal.jsonl` (with `-d:inProcessTest` / test-prefix isolation) and best-effort Redis `XADD {pfx}journal MAXLEN ~ 5000` + `PUBLISH {pfx}events:monitor` emission.
