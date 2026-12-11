@@ -651,7 +651,7 @@ function copySnippet(btn, codeId) {
       <p>&lt;div align="center"&gt;</p>
 <h1 id="rhizo"><a href="#rhizo" class="anchor-link">Rhizo</a></h1>
 <p><strong>Fast, simple message exchange between AI coding assistants over Redis.</strong></p>
-<p><a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a> <a href="https://github.com/axiomantic/rhizo/actions/workflows/ci.yml"><img src="https://github.com/axiomantic/rhizo/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-155%20Passing-success.svg" alt="Tests"></a> <a href="https://redis.io"><img src="https://img.shields.io/badge/Redis-6.2%2B-red.svg" alt="Redis"></a> <a href="https://valkey.io"><img src="https://img.shields.io/badge/Valkey-7.2%2B-purple.svg" alt="Valkey"></a> <a href="https://nim-lang.org"><img src="https://img.shields.io/badge/Nim-2.0%2B-yellow.svg" alt="Nim"></a> <a href="README.html"><img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Linux%20%7C%20Windows-blue.svg" alt="Platform"></a></p>
+<p><a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-blue.svg" alt="License: MIT"></a> <a href="https://github.com/axiomantic/rhizo/actions/workflows/ci.yml"><img src="https://github.com/axiomantic/rhizo/actions/workflows/ci.yml/badge.svg" alt="CI"></a> <a href="tests/"><img src="https://img.shields.io/badge/Tests-155%20Passing-success.svg" alt="Tests"></a> <a href="https://redis.io"><img src="https://img.shields.io/badge/Redis-6.2%2B-red.svg" alt="Redis"></a> <a href="https://valkey.io"><img src="https://img.shields.io/badge/Valkey-7.2%2B-purple.svg" alt="Valkey"></a> <a href="https://nim-lang.org"><img src="https://img.shields.io/badge/Nim-2.0%2B-yellow.svg" alt="Nim"></a> <a href="README.html"><img src="https://img.shields.io/badge/Platform-macOS%20%7C%20Linux-blue.svg" alt="Platform"></a></p>
 <p><em>Connect multiple AI coding assistants across terminals, editors, and machines with a single command-line tool. No background services or daemons required.</em></p>
 <p>&lt;/div&gt;</p>
 <hr>
@@ -1307,13 +1307,9 @@ npm install -g @axiomantic/rhizo</code></pre>
 <td>ARM64 (aarch64)</td>
 <td> CODE<em>0  /  CODE</em>1 </td>
 </tr>
-<tr>
-<td><strong>Windows</strong></td>
-<td>x86_64 (amd64)</td>
-<td><code>rhizo-windows-amd64.zip</code></td>
-</tr>
 </tbody>
 </table>
+<blockquote><p>[!NOTE]<br><strong>Platform Support</strong>: macOS and Linux are CI-tested and receive pre-built release binaries. Windows is untested and community best-effort (build from source).</p></blockquote>
 <hr>
 <h2 id="uninstallation"><a href="#uninstallation" class="anchor-link">Uninstallation</a></h2>
 <pre><code class="language-bash"># Uninstall the global NPM package:
@@ -2126,7 +2122,7 @@ pytest -v -m llm
 LLM_API_KEY=&quot;sk-or-...&quot; LLM_MODEL=&quot;deepseek/deepseek-chat&quot; pytest -v -m llm</code></pre>
 <p>Continuous Integration (GitHub Actions) runs:</p>
 <ul>
-<li><strong>CI Workflow ( CODE<em>0 )</strong>: Executes hermetic unit tests ( CODE</em>1 ) against live Redis services on Ubuntu Linux, macOS, and Windows on every push and pull request.</li>
+<li><strong>CI Workflow (<code>ci.yml</code>)</strong>: Executes hermetic unit tests against live Redis services on Ubuntu Linux and macOS on every push and pull request.</li>
 <li><strong>LLM CI Workflow ( CODE<em>0 )</strong>: Runs live model integration tests against OpenRouter (defaulting to  CODE</em>1  or free models such as  CODE<em>2 ) on release tags ( CODE</em>3 ), merges to <code>main</code>, and maintainer-reviewed pull requests.</li>
 </ul>
 <p>All tests execute against live Redis and validate payloads strictly against formal Pydantic schemas.</p>
