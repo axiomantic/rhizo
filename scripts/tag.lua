@@ -79,4 +79,5 @@ table.sort(updated_list)
 local new_csv = table.concat(updated_list, ",")
 redis.call('HSET', prefix .. 'agent:' .. name, 'tags', new_csv)
 
+redis.call("PUBLISH", prefix .. "events:monitor", cjson.encode({ domain = "agent", action = "tag", agent = name }))
 return new_csv

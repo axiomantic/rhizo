@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Redis Pub/Sub Monitor Events (`scripts/register.lua`, `scripts/unregister.lua`, `scripts/status.lua`, `scripts/tag.lua`, `scripts/send_o2o.lua`, `scripts/multicast.lua`, `scripts/sweep.lua`, `scripts/strand.lua`, `tests/test_protocol_comprehensive.nim`)**:
+  - Published structured JSON events to `{pfx}events:monitor` on successful mutation paths across agent (`register`, `unregister`, `status`, `tag`, `sweep`), message (`send`, `multicast`), and strand (`create`, `submit`, `update_gate`, `inspect`, `ratify`, `reject`, `weave`, `prune`, `sync_base` via shared `publish_monitor` helper) Lua scripts.
+  - Added live Redis Pub/Sub monitor test coverage in `tests/test_protocol_comprehensive.nim` verifying `register`, `status`, and `unregister` events and negative-control silence on failed mutations.
+
 ### Changed
 - **CI, Release & README Platform Scope (`.github/workflows/ci.yml`, `.github/workflows/release.yml`, `README.md`)**:
   - Dropped `windows-latest` and Windows build/packaging steps from CI (`ci.yml`) and release (`release.yml`) workflows, keeping `ubuntu-latest` and `macos-latest`.

@@ -34,15 +34,21 @@ end
 
 local msg_json
 local inbox_ttl = 604800
+local from_agent = "unknown"
 
 if string.sub(arg3, 1, 1) == "{" then
     -- Mode A: Direct JSON string
     msg_json = arg3
     inbox_ttl = tonumber(ARGV[4]) or 604800
+    local ok_dec, decoded = pcall(cjson.decode, arg3)
+    if ok_dec and type(decoded) == "table" and decoded["from"] then
+        local parsed_from = string.lower(tostring(decoded["from"]))
+        if parsed_from ~= "" then from_agent = parsed_from end
+    end
 else
     -- Mode B: Structured parameters
     local msg_type = arg3
-    local from_agent = string.lower(ARGV[4] or "unknown")
+    from_agent = string.lower(ARGV[4] or "unknown")
     local subject = ARGV[5] or ""
     local body = ARGV[6] or ""
     local tags_csv = ARGV[7] or ""
@@ -144,5 +150,8 @@ for _, agent in ipairs(targets) do
         end
         redis.call('DEL', prefix .. 'agent:' .. norm_agent)
     end
+end
+if delivered > 0 then
+    redis.call("PUBLISH", prefix .. "events:monitor", cjson.encode({ domain = "message", action = "multicast", from = from_agent, to = target_tags_csv }))
 end
 return delivered

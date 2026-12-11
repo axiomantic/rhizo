@@ -6,7 +6,7 @@ import tripwire
 import tripwire/plugins/osproc as nfos
 import tripwire/plugins/httpclient as hf
 import ./plugins/redis_tripwire
-import std/[os, osproc, strutils, json, options, times, unittest]
+import std/[os, osproc, strutils, json, options, times, net, asyncdispatch, unittest]
 import config, redis, guide, routing, session_crypto, rhizo
 import ./test_helpers
 
@@ -116,6 +116,53 @@ suite "Rhizo Core Messaging, Directory, Tags, Reply & Encryption Suite":
       check runRhizoInProcess(["tag", "add", "x", "unregistered_ghost_bot"]).code != 0
 
       check runRhizoInProcess(["close", "nim_test_bot"]).code == 0
+
+  test "events:monitor pubsub receives structured JSON for agent register, status, and unregister":
+    sandbox:
+      allow(redisPluginInstance)
+      allow(nfos.osprocPluginInstance)
+      let tmpHome = nextTmpDir("proto_monitor")
+      let saved = saveAndInitProtoEnv(tmpHome, "test_project")
+      defer:
+        restoreProtoEnv(saved)
+        try: removeDir(tmpHome) except CatchableError: discard
+
+      let parsed = parseRedisUrl(testRedisUrl)
+      let subClient = waitFor openAsync(parsed.host, parsed.port.Port)
+      defer:
+        try: waitFor subClient.close() except CatchableError: discard
+      if parsed.password.len > 0:
+        waitFor subClient.auth(parsed.password)
+      if parsed.db != 0:
+        discard waitFor subClient.select(parsed.db)
+
+      let monitorChan = testPrefix & "events:monitor"
+      waitFor subClient.subscribe(monitorChan)
+
+      proc readMonitorEvent(): JsonNode =
+        let msgFut = subClient.nextMessage()
+        var waited = 0
+        while not msgFut.finished and waited < 2000:
+          poll(50)
+          waited += 50
+        if not msgFut.finished:
+          return newJNull()
+        let msg = msgFut.read()
+        if msg.channel != monitorChan:
+          return newJNull()
+        parseJson(msg.message)
+
+      check runRhizoInProcess(["open", "mon_bot", "worker"]).code == 0
+      check readMonitorEvent() == %*{"domain": "agent", "action": "register", "agent": "mon_bot"}
+
+      check runRhizoInProcess(["status", "busy", "Running tests", "mon_bot"]).code == 0
+      check readMonitorEvent() == %*{"domain": "agent", "action": "status", "agent": "mon_bot", "state": "busy"}
+
+      # Failed tag mutation must not publish to events:monitor before unregister
+      check runRhizoInProcess(["tag", "add", "x", "unregistered_mon_ghost"]).code != 0
+
+      check runRhizoInProcess(["close", "mon_bot"]).code == 0
+      check readMonitorEvent() == %*{"domain": "agent", "action": "unregister", "agent": "mon_bot"}
 
   test "point-to-point send, reply threading, multicast @tag, broadcast, and ping-pong":
     sandbox:

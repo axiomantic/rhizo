@@ -33,4 +33,5 @@ for tag in string.gmatch(tags_csv, "([^,]+)") do
         if low_trim ~= trimmed then redis.call('SREM', prefix .. 'tag:' .. low_trim, name) end
     end
 end
+redis.call("PUBLISH", prefix .. "events:monitor", cjson.encode({ domain = "agent", action = "unregister", agent = name }))
 return "OK"

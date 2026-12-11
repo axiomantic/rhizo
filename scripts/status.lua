@@ -33,4 +33,5 @@ if state == "idle" then
     redis.call('DEL', prefix .. 'agent_task:' .. name)
 end
 redis.call('SADD', prefix .. 'active_agents', name)
+redis.call("PUBLISH", prefix .. "events:monitor", cjson.encode({ domain = "agent", action = "status", agent = name, state = state }))
 return "OK"

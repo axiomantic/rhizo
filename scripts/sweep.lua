@@ -101,4 +101,8 @@ local res = string.format('{"dead_agents":%s,"listeners":%s,"dry_run":%s}',
     dry_run and "true" or "false"
 )
 
+if not dry_run and #dead_agents > 0 then
+    redis.call("PUBLISH", prefix .. "events:monitor", cjson.encode({ domain = "agent", action = "sweep", cleared = #dead_agents }))
+end
+
 return res
