@@ -21,6 +21,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Updated `rhizo router` to unregister archived, missing, or `RHIZO_ROUTER_IDLE_TTL`-expired agents via `unregisterLua` and log `agent_swept` journal entries before renewing `heartbeat:` or `listener:` keys.
 
 ### Changed
+- **Modular `SKILL.md` Reference Split (`SKILL.md`, `skills/rhizo/SKILL.md`, `skills/rhizo/references/cli_and_wakeup.md`, `skills/rhizo/references/wism_state_machine.md`, `skills/rhizo/references/coordination_workflows.md`)**:
+  - Split verbose reference sections out of `skills/rhizo/SKILL.md` (and identical root `SKILL.md`) into `skills/rhizo/references/cli_and_wakeup.md` (Capability Tiers, `RHIZO_WAKE` protocol, Causal Command Reference), `skills/rhizo/references/wism_state_machine.md` (WISM diagrams and state table), and `skills/rhizo/references/coordination_workflows.md` (multi-agent workflows A–M) with zero lost content.
+  - Reduced `SKILL.md` from `56,008` bytes to `21,348` bytes (`< 22,000` bytes) while retaining all `<CRITICAL>`, `<FORBIDDEN>`, and `<INVARIANT>` operational rules verbatim alongside a concise setup summary and reference index.
 - **CI, Release & README Platform Scope (`.github/workflows/ci.yml`, `.github/workflows/release.yml`, `README.md`)**:
   - Dropped `windows-latest` and Windows build/packaging steps from CI (`ci.yml`) and release (`release.yml`) workflows, keeping `ubuntu-latest` and `macos-latest`.
   - Updated `README.md` with a platform support note stating macOS and Linux are CI-tested and Windows is untested / community best-effort.
