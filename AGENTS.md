@@ -241,63 +241,18 @@ Agents and human engineers operating in this repository must consult the dedicat
 | **Configuration Architecture** | [`docs/configuration.md`](docs/configuration.md) | Layered configuration files, environment variables, and Redis security profiles. |
 | **Routes Schema Reference** | [`docs/routes_schema.md`](docs/routes_schema.md) | YAML schema definition, match operators, and queue interpolation. |
 
+---
 
+## 8. Polyform Build, Test & Caching Conventions
 
+| Task | Command | Notes |
+|---|---|---|
+| Setup | `just setup` | Installs project dependencies |
+| Run tests | `just test` | Runs all Nim test suites individually under `runSuite` (bounded wall-clock timeout) |
+| Fast unit tests | `just test-fast` | Bundles pure unit suites (`tests/unit/` or non-`*_integration.nim`) into one binary |
+| Lint | `just lint` | `compile_rules.py --check` + `nimble check` |
+| Auto-format | `just fmt` | Regenerates compiled rule files |
 
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
-
+- **Bounded test suites:** every Nim test task routes through `runSuite` in `rhizo.nimble`, which runs each compiled suite under GNU `timeout --kill-after=10 <secs>` (default 300s) with stdin from the null device. Never add raw `nim c -r` / `nim r` calls to test tasks. `RHIZO_TEST_TIMEOUT=<secs>` overrides the budget (`=0` disables the bound for local debugging only). Without GNU `timeout`/`gtimeout`, it falls back to `scripts/bounded_run.nim` (`RHIZO_FORCE_PORTABLE_TIMEOUT=1` forces the fallback).
+- **Cross-workspace compiler caching:** `config.nims` and `.envrc` apply `-ffile-prefix-map` (mapping the physical checkout root to `/rhizo`) and configure `ccache` with `CCACHE_BASEDIR` and `CCACHE_NOHASHDIR=1`, while keeping `NIMCACHE` isolated per workspace (`nimcache/`). Set `CCACHE_DISABLE=1` or `POLYFORM_NO_CCACHE=1` to bypass `ccache`.
+- **The justfile is the canonical command surface:** `nimble` is an implementation detail. Add new dev workflows as `just` recipes, not as ad-hoc shell commands.

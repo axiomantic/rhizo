@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Polyform Template Upgrade (`v0.2.2` → `v0.8.1`)**:
+  - Updated `.copier-answers.yml` to `v0.8.1` (`ci_gpu_runner: none`, `has_embedded: false`, `nimony_ci: true`).
+  - Adopted Polyform's bounded wall-clock Nim test runner (`runSuite` / `testFast` in `rhizo.nimble`, portable fallback `scripts/bounded_run.nim`) while preserving all Rhizo dependencies, `test_helpers` exclusion, and macOS ad-hoc `codesign` `after build` hook.
+  - Added cross-workspace compiler caching and prefix-map normalization (`config.nims`, `.envrc`, project-scoped `nimcache/` isolation in `tests/config.nims` while preserving Tripwire test configuration).
+  - Added Polyform repository security, ruleset, and onboarding automation (`.github/rulesets/main-protection.json`, `scripts/protect_repo.py`, `scripts/onboard.py`, and corresponding `justfile` recipes `test-fast`, `check-nimony`, `clean-cache`, `protect-repo`, `check-protection`, `finish-onboarding`, `update-template`).
+  - Adopted deny-by-default dotfile `.gitignore` rules with explicit opt-ins for all tracked Rhizo dotfiles (`.garden/`, `.githooks/`, `.gitleaksignore`, `.npmignore`, `.tool-versions`, `.envrc`) and updated `AGENTS.md` with Polyform build/test/caching conventions.
+
 ## [0.2.40] - 2026-12-11
 
 ### Added
