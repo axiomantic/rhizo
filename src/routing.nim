@@ -9,6 +9,8 @@ import yaml/tojson, config
 when defined(inProcessTest):
   template quit(code: int = 0) = testQuit(code)
 
+const PlateauTelemetryKeys* = ["entropy_plateau", "max_prob", "top_margin", "top_candidates"]
+
 type
   OverflowStrategy* = enum
     osSplitAggregate = "split_aggregate"
@@ -496,7 +498,7 @@ proc lintYamlContent*(content: string, checkService: bool = false, isOverlay: bo
           warnings.add("Route '" & name & "' has empty match (catch-all) but is not the last rule in the list")
         for mKey, mVal in rNode["match"]:
           let qPrefix = mKey.split('.')[0]
-          if qPrefix notin questionIds:
+          if qPrefix notin questionIds and qPrefix notin PlateauTelemetryKeys:
             errors.add("Route '" & name & "' references undeclared question '" & qPrefix & "' in match key '" & mKey & "'")
           else:
             # If matching a choice option, verify option exists
@@ -701,16 +703,46 @@ proc parseRoutesConfig*(yamlContent: string, configPath: string = ""): RoutingCo
           if mVal.kind == JString:
             cond.operator = "eq"
             cond.strValue = mVal.getStr()
+          elif mVal.kind == JBool:
+            cond.operator = "eq"
+            cond.strValue = $mVal.getBool()
+          elif mVal.kind == JFloat:
+            cond.operator = "eq"
+            cond.floatValue = mVal.getFloat()
+            cond.strValue = $mVal.getFloat()
+          elif mVal.kind == JInt:
+            cond.operator = "eq"
+            cond.floatValue = float(mVal.getInt())
+            cond.strValue = $mVal.getInt()
           elif mVal.kind == JArray:
             cond.operator = "in"
             cond.seqValue = @[]
-            for item in mVal: cond.seqValue.add(item.getStr())
+            for item in mVal:
+              if item.kind == JBool: cond.seqValue.add($item.getBool())
+              elif item.kind == JString: cond.seqValue.add(item.getStr())
+              elif item.kind == JInt: cond.seqValue.add($item.getInt())
+              elif item.kind == JFloat: cond.seqValue.add($item.getFloat())
           elif mVal.kind == JObject:
-            # Score or probability comparisons: { gte: 1.5, lt: 0.2, etc. }
+            # Score, probability, or telemetry comparisons: { gte: 1.5, lt: 0.2, eq: true, etc. }
             for op, valNode in mVal:
               cond.operator = op.toLowerAscii
-              if valNode.kind == JFloat: cond.floatValue = valNode.getFloat()
-              elif valNode.kind == JInt: cond.floatValue = float(valNode.getInt())
+              if valNode.kind == JFloat:
+                cond.floatValue = valNode.getFloat()
+                cond.strValue = $valNode.getFloat()
+              elif valNode.kind == JInt:
+                cond.floatValue = float(valNode.getInt())
+                cond.strValue = $valNode.getInt()
+              elif valNode.kind == JBool:
+                cond.strValue = $valNode.getBool()
+              elif valNode.kind == JString:
+                cond.strValue = valNode.getStr()
+              elif valNode.kind == JArray:
+                cond.seqValue = @[]
+                for item in valNode:
+                  if item.kind == JBool: cond.seqValue.add($item.getBool())
+                  elif item.kind == JString: cond.seqValue.add(item.getStr())
+                  elif item.kind == JInt: cond.seqValue.add($item.getInt())
+                  elif item.kind == JFloat: cond.seqValue.add($item.getFloat())
           rule.conditions.add(cond)
 
       if rNode.hasKey("target") and rNode["target"].kind == JObject:
@@ -1208,7 +1240,87 @@ proc interpolateString(templateStr: string, answers: JsonNode): string =
 
     result = result[0 ..< startIdx] & repl & result[endIdx + 2 .. ^1]
 
-# Evaluate matching rules against final answers
+proc extractStringVal(qNode: JsonNode, field: string): string =
+  if field.len > 0 and qNode.kind == JObject and qNode.hasKey(field):
+    let n = qNode[field]
+    if n.kind == JString: return n.getStr()
+    elif n.kind == JBool: return $n.getBool()
+    elif n.kind == JInt: return $n.getInt()
+    elif n.kind == JFloat: return $n.getFloat()
+    return ""
+  elif qNode.kind == JObject and qNode.hasKey("choice"):
+    return qNode["choice"].getStr()
+  elif qNode.kind == JString:
+    return qNode.getStr()
+  elif qNode.kind == JBool:
+    return $qNode.getBool()
+  elif qNode.kind == JInt:
+    return $qNode.getInt()
+  elif qNode.kind == JFloat:
+    return $qNode.getFloat()
+  return ""
+
+proc extractFloatVal(qNode: JsonNode, field: string): tuple[ok: bool, val: float] =
+  if field.len > 0 and qNode.kind == JObject and qNode.hasKey(field):
+    let n = qNode[field]
+    if n.kind == JFloat: return (true, n.getFloat())
+    elif n.kind == JInt: return (true, float(n.getInt()))
+    return (false, 0.0)
+  elif qNode.kind == JObject and qNode.hasKey("score"):
+    let n = qNode["score"]
+    if n.kind == JFloat: return (true, n.getFloat())
+    elif n.kind == JInt: return (true, float(n.getInt()))
+    return (false, 0.0)
+  elif qNode.kind == JFloat:
+    return (true, qNode.getFloat())
+  elif qNode.kind == JInt:
+    return (true, float(qNode.getInt()))
+  return (false, 0.0)
+
+proc mergePlateauTelemetry*(meta: var JsonNode, telemetries: seq[JsonNode]) =
+  if telemetries.len == 0: return
+  if meta == nil or meta.kind != JObject:
+    meta = newJObject()
+  if telemetries.len == 1:
+    for k in PlateauTelemetryKeys:
+      if telemetries[0].kind == JObject and telemetries[0].hasKey(k):
+        meta[k] = telemetries[0][k]
+    return
+
+  var sawPlateau = false
+  var anyPlateau = false
+  var sawMaxProb = false
+  var minMaxProb = 0.0
+  var sawTopMargin = false
+  var minTopMargin = 0.0
+  var bestCandidates: JsonNode = nil
+
+  for t in telemetries:
+    if t == nil or t.kind != JObject: continue
+    if t.hasKey("entropy_plateau") and t["entropy_plateau"].kind == JBool:
+      sawPlateau = true
+      if t["entropy_plateau"].getBool(): anyPlateau = true
+    if t.hasKey("max_prob") and t["max_prob"].kind in {JFloat, JInt}:
+      let v = if t["max_prob"].kind == JFloat: t["max_prob"].getFloat() else: float(t["max_prob"].getInt())
+      if not sawMaxProb or v < minMaxProb:
+        minMaxProb = v
+        sawMaxProb = true
+    if t.hasKey("top_margin") and t["top_margin"].kind in {JFloat, JInt}:
+      let v = if t["top_margin"].kind == JFloat: t["top_margin"].getFloat() else: float(t["top_margin"].getInt())
+      if not sawTopMargin or v < minTopMargin:
+        minTopMargin = v
+        sawTopMargin = true
+        if t.hasKey("top_candidates") and t["top_candidates"].kind == JArray:
+          bestCandidates = t["top_candidates"]
+    elif bestCandidates == nil and t.hasKey("top_candidates") and t["top_candidates"].kind == JArray:
+      bestCandidates = t["top_candidates"]
+
+  if sawPlateau: meta["entropy_plateau"] = %anyPlateau
+  if sawMaxProb: meta["max_prob"] = %minMaxProb
+  if sawTopMargin: meta["top_margin"] = %minTopMargin
+  if bestCandidates != nil: meta["top_candidates"] = bestCandidates
+
+# Evaluate matching rules against final answers and optional telemetry metadata
 proc evaluateRules*(rules: seq[RouteRule], answers: JsonNode, meta: JsonNode): RoutingDecision =
   for rule in rules:
     var allMatched = true
@@ -1218,61 +1330,55 @@ proc evaluateRules*(rules: seq[RouteRule], answers: JsonNode, meta: JsonNode): R
       let qid = parts[0]
       let field = if parts.len > 1: parts[1] else: ""
 
-      if not answers.hasKey(qid):
+      var qNode: JsonNode = nil
+      if answers != nil and answers.kind == JObject and answers.hasKey(qid):
+        qNode = answers[qid]
+      elif meta != nil and meta.kind == JObject and meta.hasKey(qid):
+        qNode = meta[qid]
+      else:
         allMatched = false
         break
 
-      let qNode = answers[qid]
-
       case cond.operator
       of "eq":
-        let actual = if field.len > 0 and qNode.hasKey(field): qNode[field].getStr()
-                     elif qNode.hasKey("choice"): qNode["choice"].getStr()
-                     elif qNode.kind == JString: qNode.getStr()
-                     else: ""
-        if actual != cond.strValue:
+        let actual = extractStringVal(qNode, field)
+        let expected = if qNode.kind == JBool: cond.strValue.toLowerAscii else: cond.strValue
+        if actual != expected:
           allMatched = false
           break
 
       of "in":
-        let actual = if field.len > 0 and qNode.hasKey(field): qNode[field].getStr()
-                     elif qNode.hasKey("choice"): qNode["choice"].getStr()
-                     elif qNode.kind == JString: qNode.getStr()
-                     else: ""
-        if actual notin cond.seqValue:
+        let actual = extractStringVal(qNode, field)
+        var matchedIn = false
+        for item in cond.seqValue:
+          if actual == (if qNode.kind == JBool: item.toLowerAscii else: item):
+            matchedIn = true
+            break
+        if not matchedIn:
           allMatched = false
           break
 
       of "gte":
-        let actual = if field.len > 0 and qNode.hasKey(field): qNode[field].getFloat(0.0)
-                     elif qNode.hasKey("score"): qNode["score"].getFloat(0.0)
-                     elif qNode.kind == JFloat: qNode.getFloat()
-                     else: 0.0
-        if actual < cond.floatValue:
+        let (ok, actual) = extractFloatVal(qNode, field)
+        if not ok or actual < cond.floatValue:
           allMatched = false
           break
 
       of "gt":
-        let actual = if field.len > 0 and qNode.hasKey(field): qNode[field].getFloat(0.0)
-                     elif qNode.hasKey("score"): qNode["score"].getFloat(0.0)
-                     else: 0.0
-        if actual <= cond.floatValue:
+        let (ok, actual) = extractFloatVal(qNode, field)
+        if not ok or actual <= cond.floatValue:
           allMatched = false
           break
 
       of "lte":
-        let actual = if field.len > 0 and qNode.hasKey(field): qNode[field].getFloat(0.0)
-                     elif qNode.hasKey("score"): qNode["score"].getFloat(0.0)
-                     else: 0.0
-        if actual > cond.floatValue:
+        let (ok, actual) = extractFloatVal(qNode, field)
+        if not ok or actual > cond.floatValue:
           allMatched = false
           break
 
       of "lt":
-        let actual = if field.len > 0 and qNode.hasKey(field): qNode[field].getFloat(0.0)
-                     elif qNode.hasKey("score"): qNode["score"].getFloat(0.0)
-                     else: 0.0
-        if actual >= cond.floatValue:
+        let (ok, actual) = extractFloatVal(qNode, field)
+        if not ok or actual >= cond.floatValue:
           allMatched = false
           break
 
@@ -1296,14 +1402,35 @@ proc evaluateRules*(rules: seq[RouteRule], answers: JsonNode, meta: JsonNode): R
       )
 
   # Fail-Fast: Zero graceful degradation
+  var plateauMeta = newJObject()
+  if meta != nil and meta.kind == JObject:
+    for k in PlateauTelemetryKeys:
+      if meta.hasKey(k):
+        plateauMeta[k] = meta[k]
+  if plateauMeta.len > 0:
+    raise newException(ValueError, "No route rule matched Laya classification results: " & $answers &
+                                   " | plateau_telemetry: " & $plateauMeta)
   raise newException(ValueError, "No route rule matched Laya classification results: " & $answers)
 
-# Call System 1 endpoint with strict timeout and diagnostics
-proc callSystemOne*(
+proc parseSystemOneResponse*(respStr: string): tuple[answers: JsonNode, telemetry: JsonNode] =
+  let parsed = parseJson(respStr)
+  var telemetry = newJObject()
+  if parsed.kind == JObject:
+    for k in PlateauTelemetryKeys:
+      if parsed.hasKey(k):
+        telemetry[k] = parsed[k]
+  let answers = if parsed.kind == JObject and parsed.hasKey("answers"):
+                  parsed["answers"]
+                else:
+                  parsed
+  return (answers, telemetry)
+
+# Call System 1 endpoint with strict timeout and diagnostics, preserving optional plateau telemetry
+proc callSystemOneWithTelemetry*(
   service: RoutingServiceConfig,
   stateText: string,
   questions: Table[string, QuestionConfig]
-): JsonNode =
+): tuple[answers: JsonNode, telemetry: JsonNode] =
   var qDict = newJObject()
   for qid, qc in questions:
     if qc.rawNode != nil:
@@ -1352,14 +1479,19 @@ proc callSystemOne*(
     client.close()
 
   try:
-    let parsed = parseJson(respStr)
-    if parsed.hasKey("answers"):
-      return parsed["answers"]
-    return parsed
+    return parseSystemOneResponse(respStr)
   except CatchableError as e:
     stderr.writeLine("Error: Failed to parse System 1 response JSON: " & e.msg)
     stderr.writeLine("Raw response: " & respStr)
     quit(1)
+
+# Call System 1 endpoint with strict timeout and diagnostics
+proc callSystemOne*(
+  service: RoutingServiceConfig,
+  stateText: string,
+  questions: Table[string, QuestionConfig]
+): JsonNode =
+  callSystemOneWithTelemetry(service, stateText, questions).answers
 
 # Backwards compatible alias for callSystemOne
 proc callLayaSystemOne*(
@@ -1373,10 +1505,14 @@ proc callLayaSystemOne*(
 proc routeTask*(cfg: RoutingConfig, text: string): RoutingDecision =
   let chunks = splitIntoChunks(text, cfg.limits)
   var chunkResults: seq[JsonNode] = @[]
+  var chunkTelemetries: seq[JsonNode] = @[]
 
   for c in chunks:
-    let ans = callSystemOne(cfg.service, c, cfg.questions)
+    let (ans, tel) = callSystemOneWithTelemetry(cfg.service, c, cfg.questions)
     chunkResults.add(ans)
+    if tel.len > 0:
+      chunkTelemetries.add(tel)
 
-  let (aggAnswers, meta) = aggregateChunkAnswers(chunkResults, cfg.questions)
+  var (aggAnswers, meta) = aggregateChunkAnswers(chunkResults, cfg.questions)
+  mergePlateauTelemetry(meta, chunkTelemetries)
   return evaluateRules(cfg.routes, aggAnswers, meta)

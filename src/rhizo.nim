@@ -1332,6 +1332,7 @@ proc detectHarness*(cfg: RhizoConfig): string =
   if getEnv("OPENCODE_SESSION_ID", "").len > 0: return "opencode"
   if getEnv("PI_SESSION_ID", "").len > 0: return "pi"
   if getEnv("CODEX_SESSION_ID", "").len > 0: return "codex"
+  if getEnv("EEK_SESSION_ID", "").len > 0: return "eek"
   if getEnv("CLAUDE_CODE", "").len > 0 or getEnv("CLAUDE_PROJECT_ROOT", "").len > 0: return "claude"
 
   let sid = if cfg.sessionId.len > 0: cfg.sessionId else: getEnv("RHIZO_SESSION_ID", "")
@@ -1339,6 +1340,7 @@ proc detectHarness*(cfg: RhizoConfig): string =
   if sid.startsWith("pi:"): return "pi"
   if sid.startsWith("claude:"): return "claude"
   if sid.startsWith("codex:"): return "codex"
+  if sid.startsWith("eek:"): return "eek"
   if sid.startsWith("agy:"): return "antigravity"
   if sid.startsWith("cursor:"): return "cursor"
   if sid.startsWith("copilot:"): return "copilot"

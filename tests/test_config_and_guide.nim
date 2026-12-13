@@ -587,3 +587,33 @@ suite "Rhizo Installer & Packaging Spec Verification Suite":
       "================================================================================\n"
     check captured.outStr == ""
     check captured.errStr == expectedBanner
+
+  test "detectHarness recognizes EEK_SESSION_ID, eek: session prefix, and returns unknown when unset":
+    const harnessVars = [
+      "OPENCODE_SESSION_ID", "PI_SESSION_ID", "CODEX_SESSION_ID", "EEK_SESSION_ID",
+      "CLAUDE_CODE", "CLAUDE_PROJECT_ROOT", "RHIZO_SESSION_ID",
+      "ANTIGRAVITY_APP_DIR", "ANTIGRAVITY_CONVERSATION_ID",
+      "CURSOR_APP", "CURSOR_PROJECT_DIR", "GITHUB_COPILOT"
+    ]
+    var saved: seq[(string, bool, string)] = @[]
+    for k in harnessVars:
+      saved.add((k, existsEnv(k), getEnv(k, "")))
+      delEnv(k)
+    try:
+      var emptyCfg = RhizoConfig()
+      check detectHarness(emptyCfg) == "unknown"
+
+      putEnv("EEK_SESSION_ID", "eek-live-1")
+      check detectHarness(emptyCfg) == "eek"
+      delEnv("EEK_SESSION_ID")
+
+      putEnv("RHIZO_SESSION_ID", "eek:sess-1")
+      check detectHarness(emptyCfg) == "eek"
+      delEnv("RHIZO_SESSION_ID")
+
+      var cfgWithSid = RhizoConfig(sessionId: "eek:sess-2")
+      check detectHarness(cfgWithSid) == "eek"
+    finally:
+      for (k, existed, v) in saved:
+        if existed: putEnv(k, v)
+        else: delEnv(k)

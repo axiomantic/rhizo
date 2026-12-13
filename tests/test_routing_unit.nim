@@ -302,6 +302,130 @@ suite "Rule Matching & Interpolation":
     expect(CatchableError):
       discard evaluateRules(@[rule], answers, %*{})
 
+  test "preserves systemone plateau telemetry in aggregationMetadata and matches YAML rules":
+    let yamlWithPlateau = """
+version: "1.0"
+questions:
+  domain:
+    type: choice
+    instructions: "Which domain?"
+    options: ["api", "database"]
+routes:
+  - name: "plateau-triage"
+    match:
+      entropy_plateau: { eq: true }
+      top_margin: { lt: 0.08 }
+      max_prob: { lt: 0.45 }
+    target:
+      queue: "queue:triage:clarify"
+      tags: ["ambiguous"]
+      lease_seconds: 1200
+  - name: "domain-default"
+    match:
+      domain.choice: "api"
+    target:
+      queue: "queue:swarm:api"
+      tags: ["api"]
+"""
+    let (valid, errors, _) = lintYamlContent(yamlWithPlateau, checkService = false)
+    check valid == true
+    check errors.len == 0
+
+    let cfg = parseRoutesConfig(yamlWithPlateau)
+    let respJson = """
+{
+  "answers": {
+    "domain": {"choice": "api", "confidence": 0.38}
+  },
+  "entropy_plateau": true,
+  "max_prob": 0.38,
+  "top_margin": 0.04,
+  "top_candidates": [
+    {"label": "api", "prob": 0.38},
+    {"label": "database", "prob": 0.34}
+  ]
+}
+"""
+    let (ans, tel) = parseSystemOneResponse(respJson)
+    var (aggAnswers, meta) = aggregateChunkAnswers(@[ans], cfg.questions)
+    mergePlateauTelemetry(meta, @[tel])
+
+    let decision = evaluateRules(cfg.routes, aggAnswers, meta)
+    check decision.matchedRule == "plateau-triage"
+    check decision.targetQueue == "queue:triage:clarify"
+    check decision.aggregationMetadata["entropy_plateau"].getBool() == true
+    check decision.aggregationMetadata["max_prob"].getFloat() == 0.38
+    check decision.aggregationMetadata["top_margin"].getFloat() == 0.04
+    check decision.aggregationMetadata["top_candidates"].kind == JArray
+    check decision.aggregationMetadata["top_candidates"].len == 2
+
+    # String boolean syntax eq: "true" also matches JBool telemetry
+    let yamlStrBool = yamlWithPlateau.replace("{ eq: true }", "{ eq: \"true\" }")
+    let cfgStrBool = parseRoutesConfig(yamlStrBool)
+    let decisionStrBool = evaluateRules(cfgStrBool.routes, aggAnswers, meta)
+    check decisionStrBool.matchedRule == "plateau-triage"
+
+  test "unmatched plateau telemetry still fails fast with telemetry diagnostics":
+    var rule = RouteRule(
+      name: "frontend-only",
+      conditions: @[
+        MatchCondition(key: "domain.choice", operator: "eq", strValue: "frontend")
+      ],
+      target: RouteTarget(
+        queue: "queue:swarm:frontend",
+        tags: @["ui"],
+        leaseSeconds: 1800
+      )
+    )
+    let respJson = """
+{
+  "answers": {
+    "domain": {"choice": "api"}
+  },
+  "entropy_plateau": true,
+  "max_prob": 0.39,
+  "top_margin": 0.03
+}
+"""
+    let (ans, tel) = parseSystemOneResponse(respJson)
+    var (aggAnswers, meta) = aggregateChunkAnswers(@[ans], initTable[string, QuestionConfig]())
+    mergePlateauTelemetry(meta, @[tel])
+
+    var caughtMsg = ""
+    try:
+      discard evaluateRules(@[rule], aggAnswers, meta)
+    except ValueError as e:
+      caughtMsg = e.msg
+    check caughtMsg.len > 0
+    check "plateau_telemetry" in caughtMsg
+    check "\"entropy_plateau\":true" in caughtMsg
+    check "\"top_margin\":0.03" in caughtMsg
+
+  test "systemone responses without plateau telemetry remain backward compatible":
+    let answersOnly = """{"answers": {"domain": {"choice": "database"}}}"""
+    let (ans1, tel1) = parseSystemOneResponse(answersOnly)
+    check tel1.len == 0
+    var (agg1, meta1) = aggregateChunkAnswers(@[ans1], initTable[string, QuestionConfig]())
+    mergePlateauTelemetry(meta1, @[])
+    check not meta1.hasKey("entropy_plateau")
+
+    let rule = RouteRule(
+      name: "db-rule",
+      conditions: @[MatchCondition(key: "domain.choice", operator: "eq", strValue: "database")],
+      target: RouteTarget(queue: "queue:swarm:database", tags: @["sql"], leaseSeconds: 1800)
+    )
+    let dec1 = evaluateRules(@[rule], agg1, meta1)
+    check dec1.matchedRule == "db-rule"
+    check dec1.targetQueue == "queue:swarm:database"
+
+    # Raw answers without outer "answers" wrapper
+    let rawResp = """{"domain": {"choice": "database"}}"""
+    let (ans2, tel2) = parseSystemOneResponse(rawResp)
+    check tel2.len == 0
+    let dec2 = evaluateRules(@[rule], ans2, %*{})
+    check dec2.matchedRule == "db-rule"
+    check dec2.targetQueue == "queue:swarm:database"
+
 suite "Local Route Config Overlays":
   test "mergeRoutingConfigs overlays service url, model, api key and prepends routes":
     let baseYaml = """

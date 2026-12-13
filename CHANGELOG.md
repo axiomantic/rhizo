@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **System 1 Plateau Telemetry & EEK Harness Detection (`src/routing.nim`, `src/rhizo.nim`, `tests/test_routing_unit.nim`, `tests/test_config_and_guide.nim`)**:
+  - Preserved optional `/v1/systemone` plateau telemetry (`entropy_plateau`, `max_prob`, `top_margin`, `top_candidates`) into `RoutingDecision.aggregationMetadata`, enabled YAML rule condition evaluation and linting against plateau telemetry keys (`eq`/`in` on booleans and `lt`/`lte`/`gt`/`gte` on floats/ints), and included structured plateau telemetry JSON in Fail-Fast `ValueError` diagnostics when no rule matches while preserving full backward compatibility for responses containing only `answers`.
+  - Added `EEK_SESSION_ID` environment variable and `eek:` session ID prefix detection to `detectHarness` in `src/rhizo.nim`.
+
 ## [0.2.40] - 2026-12-11
 
 ### Added
