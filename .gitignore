@@ -1,3 +1,21 @@
+# Default: ignore all dotfiles and dotdirectories
+.*
+
+# Explicit dotfile opt-ins (tracked template standards & Rhizo repo files)
+!.gitignore
+!.editorconfig
+!.envrc
+!.pre-commit-config.yaml
+!.copier-answers.yml
+!.github/
+!.momus.yaml
+!.garden/
+!.githooks/
+!.gitleaksignore
+!.npmignore
+!.tool-versions
+
+# Rhizo project ignores
 .venv/
 __pycache__/
 *.pyc
@@ -7,6 +25,29 @@ bin/*
 .rhizo.agent
 *.egg-info/
 uv.lock
+
+# Swarm ceremony and transient files
+garden.toml
+garden-swarm.json
+garden-prompts.md
+implementation_plan.md
+understanding.md
+audit_report.md
+adversarial_code_review_plan.md
+
+# Build caches & binaries
+nimcache/
+*.exe
+*.out
+*.dll
+*.so
+*.dylib
+nimblecache/
+.nimble/
+htmldocs/
+site/
+*.swp
+justfile.local
 
 # Environment secrets and uncommitted local configurations
 .env
