@@ -705,12 +705,24 @@ export function RhizoPiExtension(pi: any) {
     startListener().catch(() => {})
   }
 
+  const onSignal = (sig: NodeJS.Signals) => {
+    cleanupSession()
+    if (typeof process?.listenerCount === "function" && process.listenerCount(sig) === 0) {
+      try {
+        process.kill(process.pid, sig)
+      } catch {}
+    }
+  }
+  const onSigInt = () => onSignal("SIGINT")
+  const onSigTerm = () => onSignal("SIGTERM")
+  const onSigHup = () => onSignal("SIGHUP")
+
   const detachSignalHandlers = () => {
     if (typeof process?.off === "function") {
       process.off("exit", cleanupSession)
-      process.off("SIGINT", cleanupSession)
-      process.off("SIGTERM", cleanupSession)
-      process.off("SIGHUP", cleanupSession)
+      process.off("SIGINT", onSigInt)
+      process.off("SIGTERM", onSigTerm)
+      process.off("SIGHUP", onSigHup)
     }
   }
 
@@ -764,9 +776,9 @@ export function RhizoPiExtension(pi: any) {
 
   if (typeof process?.on === "function") {
     process.on("exit", cleanupSession)
-    process.on("SIGINT", cleanupSession)
-    process.on("SIGTERM", cleanupSession)
-    process.on("SIGHUP", cleanupSession)
+    process.on("SIGINT", onSigInt)
+    process.on("SIGTERM", onSigTerm)
+    process.on("SIGHUP", onSigHup)
   }
 
   // Initial trigger if session already active

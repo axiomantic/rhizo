@@ -359,5 +359,47 @@ describe("Pi Coding Agent Extension (pi-ear.ts)", () => {
     expect(isNonInteractivePiRun(["node", "pi", "--mode", "interactive"])).toBe(false)
     expect(isNonInteractivePiRun(["node", "pi", "--", "-p"])).toBe(false)
   })
+
+  it("signal cleanup re-raises signal only when no other process listeners remain", () => {
+    const origKill = process.kill
+    const killCalls = []
+    process.kill = ((pid, sig) => {
+      killCalls.push({ pid, sig })
+      return true
+    })
+
+    try {
+      // 1. No other SIGHUP listener -> detaches and re-raises SIGHUP
+      const savedHup = process.listeners("SIGHUP")
+      process.removeAllListeners("SIGHUP")
+      try {
+        const ext1 = PiExtension({ on: () => {} })
+        expect(process.listenerCount("SIGHUP")).toBe(1)
+        process.emit("SIGHUP")
+        expect(process.listenerCount("SIGHUP")).toBe(0)
+        expect(killCalls).toEqual([{ pid: process.pid, sig: "SIGHUP" }])
+        ext1.cleanup()
+      } finally {
+        for (const fn of savedHup) process.on("SIGHUP", fn)
+      }
+
+      // 2. Another SIGTERM listener present -> detaches without re-raising
+      killCalls.length = 0
+      let hostHandlerCalled = false
+      const hostHandler = () => { hostHandlerCalled = true }
+      process.on("SIGTERM", hostHandler)
+      try {
+        const ext2 = PiExtension({ on: () => {} })
+        process.emit("SIGTERM")
+        expect(hostHandlerCalled).toBe(true)
+        expect(killCalls.length).toBe(0)
+        ext2.cleanup()
+      } finally {
+        process.off("SIGTERM", hostHandler)
+      }
+    } finally {
+      process.kill = origKill
+    }
+  })
 })
 
