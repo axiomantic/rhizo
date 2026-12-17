@@ -23,6 +23,7 @@ import RhizoPiExtension, {
   startPubSubPreemption,
   isControlStatusPayload,
   parseListenerLine,
+  isNonInteractivePiRun,
 } from "../skills/rhizo/pi-ear.ts"
 
 const PiExtension = RhizoPiExtension
@@ -345,6 +346,18 @@ describe("Pi Coding Agent Extension (pi-ear.ts)", () => {
     expect(parsed.taskId).toBe("task-pi-99")
     expect(parsed.promptText).toContain("[RHIZO BUS message for @pi-worker from @rhizo-orch [host: mac-studio] (subject: \"Fix spin\") [URGENT: IMMEDIATE]]:")
     expect(parsed.promptText).toContain("Please verify.")
+  })
+
+  it("isNonInteractivePiRun detects print/json/rpc CLI flags and stops at --", () => {
+    expect(isNonInteractivePiRun(["node", "pi", "-p", "2+2"])).toBe(true)
+    expect(isNonInteractivePiRun(["node", "pi", "--print", "hi"])).toBe(true)
+    expect(isNonInteractivePiRun(["node", "pi", "--mode", "json"])).toBe(true)
+    expect(isNonInteractivePiRun(["node", "pi", "--mode", "rpc"])).toBe(true)
+    expect(isNonInteractivePiRun(["node", "pi", "--mode=json"])).toBe(true)
+    expect(isNonInteractivePiRun(["node", "pi", "--mode=rpc"])).toBe(true)
+    expect(isNonInteractivePiRun(["node", "pi", "--approve"])).toBe(false)
+    expect(isNonInteractivePiRun(["node", "pi", "--mode", "interactive"])).toBe(false)
+    expect(isNonInteractivePiRun(["node", "pi", "--", "-p"])).toBe(false)
   })
 })
 

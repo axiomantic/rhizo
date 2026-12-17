@@ -490,12 +490,28 @@ export function startPubSubPreemption(pi: any, agentName: string, cwd: string = 
   }
 }
 
+export function isNonInteractivePiRun(argv: string[] = process.argv): boolean {
+  if (!Array.isArray(argv)) return false
+  for (let i = 2; i < argv.length; i++) {
+    const arg = argv[i]
+    if (arg === "--") break
+    if (arg === "-p" || arg === "--print") return true
+    if (arg === "--mode=json" || arg === "--mode=rpc") return true
+    if (arg === "--mode" && i + 1 < argv.length) {
+      const next = argv[i + 1]
+      if (next === "json" || next === "rpc") return true
+      i++
+    }
+  }
+  return false
+}
+
 /**
  * Main Pi Extension entrypoint.
  * Registered by Pi during startup.
  */
 export function RhizoPiExtension(pi: any) {
-  if (process.env.RHIZO_EAR_DISABLED === "1") return {}
+  if (process.env.RHIZO_EAR_DISABLED === "1" || isNonInteractivePiRun(process.argv)) return {}
 
   const rhizoBin = getRhizoBin()
   let activeProc: any = null
@@ -689,8 +705,18 @@ export function RhizoPiExtension(pi: any) {
     startListener().catch(() => {})
   }
 
+  const detachSignalHandlers = () => {
+    if (typeof process?.off === "function") {
+      process.off("exit", cleanupSession)
+      process.off("SIGINT", cleanupSession)
+      process.off("SIGTERM", cleanupSession)
+      process.off("SIGHUP", cleanupSession)
+    }
+  }
+
   const cleanupSession = () => {
     running = false
+    detachSignalHandlers()
     if (activeProc) {
       try { activeProc.kill() } catch {}
       activeProc = null
@@ -738,6 +764,9 @@ export function RhizoPiExtension(pi: any) {
 
   if (typeof process?.on === "function") {
     process.on("exit", cleanupSession)
+    process.on("SIGINT", cleanupSession)
+    process.on("SIGTERM", cleanupSession)
+    process.on("SIGHUP", cleanupSession)
   }
 
   // Initial trigger if session already active
@@ -749,6 +778,7 @@ export function RhizoPiExtension(pi: any) {
     name: "rhizo-pi-ear",
     cleanup: () => {
       running = false
+      detachSignalHandlers()
       if (activeProc) {
         try { activeProc.kill() } catch {}
       }
@@ -766,6 +796,7 @@ export function RhizoPiExtension(pi: any) {
     startPubSubPreemption,
     isControlStatusPayload,
     parseListenerLine,
+    isNonInteractivePiRun,
   }
 }
 
