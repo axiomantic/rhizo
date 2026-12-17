@@ -7,7 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.42] - 2026-12-17
+
 ### Changed
+- **Version Bump (`Formula/rhizo.rb`, `package.json`, `packaging/scoop/rhizo.json`, `rhizo.nimble`, `src/rhizo.nim`, `tests/test_changelog_diff.nim`)**:
+  - Bumped release version metadata and embedded changelog assertions from `0.2.41` to `0.2.42`.
 - **Polyform Template Upgrade (`v0.8.1` → `v0.9.0`)**:
   - Migrated dependency version updates exclusively to Renovate (`.github/renovate.json`) with `rangeStrategy: "update-lockfile"` and grouped `**/*.nimble`, `github-actions`, and dev dependency rules.
   - Removed `.github/dependabot.yml` and `.github/workflows/dependabot-verify.yml`, replacing them with `.github/workflows/renovate-verify.yml`.

@@ -1,7 +1,7 @@
 import std/[algorithm, os, strutils]
 
 # Package
-version = "0.2.41"
+version = "0.2.42"
 author = "Axiomantic"
 description =
   "High Performance Inter-Assistant Redis Bus & Multi-Agent Coordination Mesh"
