@@ -513,6 +513,10 @@ suite "Rhizo Lifecycle Hooks, Agy Ear, Audit Tickets & Routing CLI Suite":
 
       check runRhizoInProcess(["hook", "install", "--pi"]).code == 0
       check fileExists(tmpHome / ".pi" / "agent" / "extensions" / "rhizo-ear.ts")
+      removeDir(tmpHome / ".pi")
+      check runRhizoInProcess(["hook", "install", "--pi", "--global"]).code == 0
+      check fileExists(tmpHome / ".pi" / "agent" / "extensions" / "rhizo-ear.ts")
+      check readFile(tmpHome / ".pi" / "agent" / "extensions" / "rhizo-ear.ts").contains("parseListenerLine")
       check runRhizoInProcess(["hook", "install", "pi", "--local"]).code == 0
       check fileExists(projDir / ".pi" / "agent" / "extensions" / "rhizo-ear.ts")
       check runRhizoInProcess(["hook", "install", "--harness=opencode", "--local"]).code == 0
@@ -963,3 +967,85 @@ suite "Rhizo Router Liveness & Global Journal Audit Trail Suite":
       check sawTaskCreateMsg
       check sawClosedBob
       check sawSweptAlice
+
+  test "pi-ear continuous listen avoids router_active spin and isolates Pi from Antigravity router":
+    sandbox:
+      allow(redisPluginInstance)
+      allow(nfos.osprocPluginInstance)
+      let tmpHome = nextTmpDir("pi_router_home")
+      let secret = "test-secret-key-32-chars-long!!"
+      let saved = saveAndInitProtoEnv(tmpHome, "pi_router_proj", secret)
+      let savedPiSid = getEnv("PI_SESSION_ID", "")
+      let savedRhizoSid = getEnv("RHIZO_SESSION_ID", "")
+      let savedAgyConv = getEnv("ANTIGRAVITY_CONVERSATION_ID", "")
+      defer:
+        if savedPiSid.len > 0: putEnv("PI_SESSION_ID", savedPiSid) else: delEnv("PI_SESSION_ID")
+        if savedRhizoSid.len > 0: putEnv("RHIZO_SESSION_ID", savedRhizoSid) else: delEnv("RHIZO_SESSION_ID")
+        if savedAgyConv.len > 0: putEnv("ANTIGRAVITY_CONVERSATION_ID", savedAgyConv) else: delEnv("ANTIGRAVITY_CONVERSATION_ID")
+        try: setCurrentDir(initialWorkingDir) except CatchableError: discard
+        restoreProtoEnv(saved)
+        try: removeDir(tmpHome) except CatchableError: discard
+
+      var client = openRedisClient(testRedisUrl)
+      defer: (try: client.close() except CatchableError: discard)
+
+      let piAgent = "pi_ear_worker"
+      let agyAgent = "agy_router_worker"
+      let myMid = getMachineId()
+      let myHost = getHostNameStr()
+      let myPid = getCurrentProcessId()
+
+      # Register Pi agent even when ANTIGRAVITY_CONVERSATION_ID is inherited in the shell
+      putEnv("RHIZO_SESSION_ID", "pi:ses_pi_isolated")
+      putEnv("ANTIGRAVITY_CONVERSATION_ID", "conv-parent-agy")
+      check runRhizoInProcess(["open", piAgent, "pi_router_proj"]).code == 0
+      check client.hGet(testPrefix & "agent:" & piAgent, "harness") == "pi"
+      let piAgyConv = client.hGet(testPrefix & "agent:" & piAgent, "agy_conversation_id")
+      check piAgyConv == redisNil or piAgyConv.len == 0
+
+      # Simulate an active Antigravity host router (stdout=false)
+      discard client.setEx(testPrefix & "router:" & myMid, 60, $(%*{
+        "pid": myPid,
+        "host": myHost,
+        "machine_id": myMid,
+        "started": getTime().toUnix(),
+        "heartbeat": getTime().toUnix(),
+        "stdout": false
+      }))
+
+      # 1. Negative control: non-continuous listen for an Antigravity agent DOES return router_active
+      delEnv("RHIZO_SESSION_ID")
+      check runRhizoInProcess(["open", agyAgent, "pi_router_proj"]).code == 0
+      let rAgyListen = runRhizoInProcess(["listen", agyAgent, "--quiet"])
+      check rAgyListen.code == 0
+      let agyOut = parseJson(rAgyListen.outStr.strip())
+      check agyOut["status"].getStr() == "router_active"
+
+      # 2. Pi agent with only Antigravity host router (stdout=false) must NOT falsely exit with router_active
+      putEnv("RHIZO_SESSION_ID", "pi:ses_pi_isolated")
+      delEnv("ANTIGRAVITY_CONVERSATION_ID")
+      let rPiNonCont = runRhizoInProcess(["listen", piAgent, "--quiet", "-t", "1"])
+      check rPiNonCont.code == 0
+      check not rPiNonCont.outStr.contains("router_active")
+
+      # 3. Simulate active pi-ear listener: non-continuous listen returns router_active, while --continuous stays listening
+      discard client.setEx(testPrefix & "listener:" & piAgent, 60, $(%*{
+        "pid": myPid,
+        "host": myHost,
+        "machine_id": myMid,
+        "started": getTime().toUnix(),
+        "mode": "pi-ear"
+      }))
+      let rPiManual = runRhizoInProcess(["listen", piAgent, "--quiet"])
+      check rPiManual.code == 0
+      let piManualOut = parseJson(rPiManual.outStr.strip())
+      check piManualOut["status"].getStr() == "router_active"
+
+      # --continuous must NOT short-circuit on router_active; it stays listening and delivers messages
+      check runRhizoInProcess(["send", "--from", "orch", "--to", piAgent, "--subject", "Pi Ping", "--body", "deliver-in-continuous"]).code == 0
+      let rPiCont = runRhizoInProcess(["listen", piAgent, "--continuous", "--quiet", "-t", "1"])
+      check rPiCont.code == 0
+      check not rPiCont.outStr.contains("router_active")
+      let delivered = parseJson(rPiCont.outStr.strip())
+      check delivered["subject"].getStr() == "Pi Ping"
+      check delivered["body"].getStr() == "deliver-in-continuous"

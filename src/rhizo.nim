@@ -1424,12 +1424,12 @@ proc syncSessionRegistry*(client: Redis, cfg: RhizoConfig, agentNameParam: strin
       harness = "opencode"
     elif convIdParam.startsWith("pi:"):
       harness = "pi"
+    elif getEnv("OPENCODE_SESSION_ID", "").len > 0 or getEnv("RHIZO_SESSION_ID", "").startsWith("opencode:"):
+      harness = "opencode"
+    elif getEnv("PI_SESSION_ID", "").len > 0 or getEnv("RHIZO_SESSION_ID", "").startsWith("pi:"):
+      harness = "pi"
     elif getEnv("ANTIGRAVITY_CONVERSATION_ID", "").len > 0 or getEnv("ANTIGRAVITY_LS_ADDRESS", "").len > 0:
       harness = "antigravity"
-    elif getEnv("OPENCODE_SESSION_ID", "").len > 0:
-      harness = "opencode"
-    elif getEnv("PI_SESSION_ID", "").len > 0:
-      harness = "pi"
     else:
       harness = detectHarness(cfg)
 
@@ -3432,7 +3432,14 @@ proc doListen*(cfg: RhizoConfig, name: string, timeoutSec: int = -1, notify: boo
       isTier1 = true
 
     if isTier1:
-      if harnessVal == "antigravity" or getEnv("ANTIGRAVITY_CONVERSATION_ID", "").len > 0 or (agyConv != redisNil and agyConv.len > 0):
+      let hasAgyConv = (agyConv != redisNil and agyConv.len > 0) or
+                       (harnessVal notin ["opencode", "pi"] and getEnv("ANTIGRAVITY_CONVERSATION_ID", "").len > 0)
+      let effHarness = if harnessVal != redisNil and harnessVal.len > 0: harnessVal
+                       elif getEnv("PI_SESSION_ID", "").len > 0 or getEnv("RHIZO_SESSION_ID", "").startsWith("pi:"): "pi"
+                       elif getEnv("OPENCODE_SESSION_ID", "").len > 0 or getEnv("RHIZO_SESSION_ID", "").startsWith("opencode:"): "opencode"
+                       elif hasAgyConv: "antigravity"
+                       else: ""
+      if effHarness == "antigravity" or hasAgyConv:
         discard ensureAgyEarAlive(cfg, name, client)
 
       var (routerActive, routerPid, routerHost, routerMode) = getActiveListenerInfo(cfg, name)
@@ -3445,7 +3452,12 @@ proc doListen*(cfg: RhizoConfig, name: string, timeoutSec: int = -1, notify: boo
             let rPid = rNode.getOrDefault("pid").getInt(0)
             let rHost = rNode.getOrDefault("host").getStr("")
             let rMid = rNode.getOrDefault("machine_id").getStr("")
-            if rPid > 0 and isPidAlive(rPid, rMid, rHost):
+            let rStdout = rNode.getOrDefault("stdout").getBool(false)
+            let rHarness = rNode.getOrDefault("harness").getStr("")
+            let routerHandlesAgent = hasAgyConv or
+                                     (rStdout and effHarness in ["opencode", "pi"]) or
+                                     (rHarness.len > 0 and rHarness == effHarness)
+            if rPid > 0 and isPidAlive(rPid, rMid, rHost) and routerHandlesAgent:
               routerActive = true
               routerPid = rPid
               routerHost = rHost
@@ -3514,6 +3526,15 @@ proc doListen*(cfg: RhizoConfig, name: string, timeoutSec: int = -1, notify: boo
   listenerNode["started"] = %(getTime().toUnix())
   if agyEar:
     listenerNode["mode"] = %"agy-ear"
+  elif continuous:
+    let effHarn = block:
+      let h = try: client.hGet(cfg.prefix & "agent:" & name, "harness") except CatchableError: redisNil
+      if h != redisNil and h.len > 0: h
+      else: detectHarness(cfg)
+    if effHarn == "pi":
+      listenerNode["mode"] = %"pi-ear"
+    elif effHarn == "opencode":
+      listenerNode["mode"] = %"opencode-ear"
   let listenerJson = $listenerNode
   let listenerKey = cfg.prefix & "listener:" & name
   try:

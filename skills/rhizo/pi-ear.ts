@@ -258,6 +258,66 @@ export function resolveSessionAgent(sessionId: string, fallbackTitle?: string): 
   return autoName
 }
 
+export interface ParsedListenerLine {
+  promptText: string
+  urgency: "immediate" | "soon"
+  reminders?: Reminder[]
+  taskId?: string | null
+}
+
+export function isControlStatusPayload(parsed: any): boolean {
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return false
+  if (parsed.status === "router_active") return true
+  if (
+    typeof parsed.status === "string" &&
+    parsed.body === undefined &&
+    parsed.from === undefined &&
+    parsed.subject === undefined
+  ) {
+    return true
+  }
+  return false
+}
+
+export function parseListenerLine(line: string, agentName: string): ParsedListenerLine | null {
+  const trimmed = line.trim()
+  if (!trimmed) return null
+
+  let promptText = `[rhizo:${agentName}] ${trimmed}`
+  let reminders: Reminder[] | undefined
+  let taskId: string | null = null
+  const urgency = resolveMessageUrgency(trimmed)
+
+  try {
+    const parsed = JSON.parse(trimmed)
+    if (isControlStatusPayload(parsed)) {
+      return null
+    }
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+      taskId =
+        parsed.task_id ||
+        (typeof parsed.id === "string" && parsed.id.startsWith("task-") ? parsed.id : null)
+      if (!taskId && typeof parsed.body === "string") {
+        const match = parsed.body.match(/Task ID:\s*([a-zA-Z0-9_-]+)/i)
+        if (match && match[1]) {
+          taskId = match[1]
+        }
+      }
+      if (Array.isArray(parsed.reminders)) {
+        reminders = parsed.reminders
+      }
+      const from = parsed.from || "unknown"
+      const host = parsed.host ? ` [host: ${parsed.host}]` : ""
+      const subj = parsed.subject ? ` (subject: "${parsed.subject}")` : ""
+      const urg = parsed.urgency === "immediate" ? " [URGENT: IMMEDIATE]" : ""
+      const body = parsed.body || ""
+      promptText = `[RHIZO BUS message for @${agentName} from @${from}${host}${subj}${urg}]:\n${body}`
+    }
+  } catch {}
+
+  return { promptText, urgency, reminders, taskId }
+}
+
 export function resolveMessageUrgency(text: string): "immediate" | "soon" {
   try {
     const jsonStart = text.indexOf("{")
@@ -597,36 +657,16 @@ export function RhizoPiExtension(pi: any) {
               const line = stdoutData.slice(0, idx).trim()
               stdoutData = stdoutData.slice(idx + 1)
               if (line) {
-                const urgency = resolveMessageUrgency(line)
+                const parsedLine = parseListenerLine(line, agentName)
+                if (!parsedLine) continue
                 ;(async () => {
-                  if (urgency === "immediate") {
+                  if (parsedLine.urgency === "immediate") {
                     await interruptPiIfBusy(pi)
                   }
-                  let promptText = `[rhizo:${agentName}] ${line}`
-                  let lineReminders: Reminder[] | undefined
-                  try {
-                    const parsed = JSON.parse(line)
-                    const taskId = parsed.task_id || (typeof parsed.id === "string" && parsed.id.startsWith("task-") ? parsed.id : null)
-                    if (taskId) {
-                      setActiveTask(agentName, taskId)
-                    }
-                    if (typeof parsed.body === "string") {
-                      const match = parsed.body.match(/Task ID:\s*([a-zA-Z0-9_-]+)/i)
-                      if (match && match[1]) {
-                        setActiveTask(agentName, match[1])
-                      }
-                    }
-                    if (Array.isArray(parsed.reminders)) {
-                      lineReminders = parsed.reminders
-                    }
-                    const from = parsed.from || "unknown"
-                    const host = parsed.host ? ` [host: ${parsed.host}]` : ""
-                    const subj = parsed.subject ? ` (subject: "${parsed.subject}")` : ""
-                    const urg = parsed.urgency === "immediate" ? " [URGENT: IMMEDIATE]" : ""
-                    const body = parsed.body || ""
-                    promptText = `[RHIZO BUS message for @${agentName} from @${from}${host}${subj}${urg}]:\n${body}`
-                  } catch {}
-                  await deliverPiPrompt(pi, promptText, lineReminders)
+                  if (parsedLine.taskId) {
+                    setActiveTask(agentName, parsedLine.taskId)
+                  }
+                  await deliverPiPrompt(pi, parsedLine.promptText, parsedLine.reminders)
                 })()
               }
             }
@@ -724,6 +764,8 @@ export function RhizoPiExtension(pi: any) {
     queryActiveReminders,
     formatAdvisoryBlock,
     startPubSubPreemption,
+    isControlStatusPayload,
+    parseListenerLine,
   }
 }
 

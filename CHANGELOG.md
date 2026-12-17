@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- **`pi-ear` `router_active` Spin, Continuous Ear Mode, and Pi Session Isolation (`src/rhizo.nim`, `skills/rhizo/pi-ear.ts`, `tests/test_protocol_comprehensive.nim`, `tests/test_pi_ear.test.js`)**:
+  - Updated `doListen` in `src/rhizo.nim` so host `router:<machine_id>` fallback only reports `router_active` when the router actually handles the agent's harness/mode (preventing Antigravity's non-stdout router from short-circuiting Pi/OpenCode listeners) and records `mode = "pi-ear"` / `"opencode-ear"` on `listener:<agent>` for continuous ear listeners while keeping `--continuous` blocked on inbox delivery.
+  - Prioritized `OPENCODE_SESSION_ID`, `PI_SESSION_ID`, and `RHIZO_SESSION_ID` (`opencode:` / `pi:`) ahead of inherited `ANTIGRAVITY_*` env vars in `syncSessionRegistry` so Pi sessions launched from an Antigravity shell are not hijacked into Antigravity's router.
+  - Added `isControlStatusPayload` and `parseListenerLine` in `skills/rhizo/pi-ear.ts` (embedded into `EmbeddedPiEar`) to ignore control/status JSON lines (`router_active`, status-only `ok` payloads) in `startListener` so they are never injected into Pi as `[RHIZO BUS message from @unknown]`.
+  - Added regression coverage for `rhizo hook install --pi --global`, `--continuous` vs non-continuous `router_active` handling, Pi/Antigravity router isolation, and `pi-ear.ts` control-line filtering.
+
 ## [0.2.41] - 2026-12-13
 
 ### Added

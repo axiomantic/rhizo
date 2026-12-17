@@ -21,6 +21,8 @@ import RhizoPiExtension, {
   queryActiveReminders,
   formatAdvisoryBlock,
   startPubSubPreemption,
+  isControlStatusPayload,
+  parseListenerLine,
 } from "../skills/rhizo/pi-ear.ts"
 
 const PiExtension = RhizoPiExtension
@@ -310,6 +312,39 @@ describe("Pi Coding Agent Extension (pi-ear.ts)", () => {
     expect(Array.isArray(nullRes.content)).toBe(true)
 
     if (ext && typeof ext.cleanup === "function") ext.cleanup()
+  })
+
+  it("ignores router_active and status-only control lines while formatting real bus messages", () => {
+    const routerActiveLine = JSON.stringify({
+      status: "router_active",
+      agent: "pi-worker",
+      router_pid: 4242,
+      inbox_depth: 0,
+      message: "Session is registered with the active Multiplexed Router Service. No blocking listen needed.",
+    })
+    expect(isControlStatusPayload(JSON.parse(routerActiveLine))).toBe(true)
+    expect(parseListenerLine(routerActiveLine, "pi-worker")).toBeNull()
+
+    const okStatusLine = JSON.stringify({ status: "ok", agent: "pi-worker" })
+    expect(isControlStatusPayload(JSON.parse(okStatusLine))).toBe(true)
+    expect(parseListenerLine(okStatusLine, "pi-worker")).toBeNull()
+
+    const realMsgLine = JSON.stringify({
+      id: "msg-123",
+      from: "rhizo-orch",
+      to: "pi-worker",
+      subject: "Fix spin",
+      body: "Task ID: task-pi-99\nPlease verify.",
+      urgency: "immediate",
+      host: "mac-studio",
+    })
+    expect(isControlStatusPayload(JSON.parse(realMsgLine))).toBe(false)
+    const parsed = parseListenerLine(realMsgLine, "pi-worker")
+    expect(parsed).not.toBeNull()
+    expect(parsed.urgency).toBe("immediate")
+    expect(parsed.taskId).toBe("task-pi-99")
+    expect(parsed.promptText).toContain("[RHIZO BUS message for @pi-worker from @rhizo-orch [host: mac-studio] (subject: \"Fix spin\") [URGENT: IMMEDIATE]]:")
+    expect(parsed.promptText).toContain("Please verify.")
   })
 })
 
