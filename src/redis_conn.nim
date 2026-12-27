@@ -35,9 +35,6 @@ proc openRedisClient*(
       try:
         let ctx = newRedisTlsContext()
         wrapConnectedSocket(ctx, result.socket, handshakeAsClient, tlsSniHostname(parsed.host))
-        result.username = parsed.username
-        result.password = parsed.password
-        result.db = parsed.db
         if parsed.username.len > 0:
           result.auth(parsed.username, parsed.password)
         elif parsed.password.len > 0:
@@ -85,9 +82,6 @@ proc openAsyncRedisClient*(
         let probeLine = await r.socket.recvLine()
         if probeLine.len == 0 or (probeLine[0] != '+' and probeLine[0] != '-'):
           raise newException(ValueError, "TLS handshake completed but peer did not reply with a valid Redis/Valkey RESP response")
-        r.username = parsed.username
-        r.password = parsed.password
-        r.db = parsed.db
         if parsed.username.len > 0:
           await r.auth(parsed.username, parsed.password)
         elif parsed.password.len > 0:

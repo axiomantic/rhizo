@@ -6,7 +6,7 @@ import ./test_helpers
 suite "Changelog Diff & Compile-Time Embedding":
   test "embedded changelog has entries":
     check EmbeddedChangelog.len > 0
-    check EmbeddedChangelog[0].version == "0.2.43"
+    check EmbeddedChangelog[0].version == "0.2.44"
     check EmbeddedChangelog[0].date == "2026-12-27"
 
   test "1-version increment (0.2.25 -> 0.2.26)":

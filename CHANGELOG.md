@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.44] - 2026-12-27
+
+### Fixed
+- **Upstream `redis` 0.5.0 Field Compatibility (`src/redis_conn.nim`)**:
+  - Removed unsupported `username`, `password`, and `db` field assignments on `Redis` and `AsyncRedis` objects in `openRedisClient` and `openAsyncRedisClient` so builds against CI's `elijahr/redis#feat/timeouts-and-reconnect` (`428c2c06`) compile cleanly while preserving post-TLS `auth(...)` and `select(...)` calls.
+
 ## [0.2.43] - 2026-12-27
 
 ### Added
