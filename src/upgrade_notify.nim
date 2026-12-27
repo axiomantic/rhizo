@@ -5,7 +5,8 @@
 # and changelog diff formatting.
 
 import std/[strutils, os, times, json, openssl, random, net]
-import config, redis, changelog_data, update
+import config, redis, redis_conn, changelog_data, update
+export redis_conn
 
 proc HMAC*(evp_md: EVP_MD, key: pointer, key_len: cint, d: cstring, n: csize_t, md: pointer, md_len: ptr cuint): cstring {.cdecl, importc: "HMAC", dynlib: DLLUtilName.}
 
@@ -39,18 +40,6 @@ proc getSecret*(cfg: RhizoConfig): string =
     except CatchableError:
       discard
   return ""
-
-proc openRedisClient*(redisUrl: string): Redis =
-  let parsed = parseRedisUrl(redisUrl)
-  result = open(parsed.host, parsed.port.Port)
-  try:
-    if parsed.password.len > 0:
-      result.auth(parsed.password)
-    if parsed.db != 0:
-      discard result.select(parsed.db)
-  except CatchableError as e:
-    try: result.close() except CatchableError: discard
-    raise e
 
 proc isMachineOutputContext*(rawArgs: seq[string]): bool =
   ## Returns true if current invocation is a machine-parseable, non-interactive,

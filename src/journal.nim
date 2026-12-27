@@ -3,8 +3,8 @@
 # Appends compact JSONL records to ~/.local/share/garden/journal.jsonl (or GARDEN_JOURNAL_PATH)
 # and best-effort emits to Redis Stream ({pfx}journal) and Monitor Pub/Sub ({pfx}events:monitor).
 
-import std/[os, strutils, json, times, net]
-import config, redis
+import std/[os, strutils, json, times]
+import config, redis, redis_conn
 
 proc getJournalPath*(): string =
   let envPath = getEnv("GARDEN_JOURNAL_PATH", "").strip()
@@ -71,6 +71,8 @@ proc appendJournalEntry*(
   entry["harness"] = %harness
   entry["conversation_id"] = %conversationId
   entry["transcript_path"] = %effectiveTranscript
+  entry["host"] = %getHostNameStr()
+  entry["machine_id"] = %getMachineId()
   entry["summary"] = %summary
   entry["details"] = if details.isNil: newJNull() else: details
 
@@ -92,13 +94,8 @@ proc appendJournalEntry*(
   if redisUrl.strip().len > 0:
     try:
       let pfx = if redisPrefix.len > 0: redisPrefix else: "rhizo:"
-      let parsed = parseRedisUrl(redisUrl)
-      var rClient = open(parsed.host, parsed.port.Port, connectTimeoutMs = 500, readTimeoutMs = 500)
+      var rClient = openRedisClient(redisUrl, connectTimeoutMs = 2000, readTimeoutMs = 2000)
       try:
-        if parsed.password.len > 0:
-          rClient.auth(parsed.password)
-        if parsed.db != 0:
-          discard rClient.select(parsed.db)
         discard rClient.xadd(pfx & "journal", @[("payload", line)], id = "*", maxLen = 5000, approximate = true)
         let monPayload = $(%*{"domain": "journal", "event": event, "project": project})
         discard rClient.publish(pfx & "events:monitor", monPayload)

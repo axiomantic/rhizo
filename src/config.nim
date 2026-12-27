@@ -3,7 +3,7 @@
 # Handles cascading resolution across CLI flags, env vars, workspace TOML,
 # user config, system config, defaults, and named profiles.
 
-import std/[os, strutils, tables, json, options, uri, sets, net, nativesockets]
+import std/[os, osproc, strutils, tables, json, options, uri, sets, net, nativesockets, algorithm, sysrand]
 
 when defined(inProcessTest):
   type CliExitError* = object of Defect
@@ -27,6 +27,53 @@ proc getHostNameStr*(): string =
   if e.len > 0: return e
   return "localhost"
 
+proc generateUuidV4(): string =
+  var bytes: array[16, byte]
+  if not urandom(bytes):
+    raise newException(OSError, "Failed to read random bytes for machine_id")
+  bytes[6] = (bytes[6] and 0x0f'u8) or 0x40'u8
+  bytes[8] = (bytes[8] and 0x3f'u8) or 0x80'u8
+  var hex = newStringOfCap(32)
+  for b in bytes:
+    hex.add(toHex(b.int, 2).toLowerAscii)
+  return hex[0..7] & "-" & hex[8..11] & "-" & hex[12..15] & "-" & hex[16..19] & "-" & hex[20..31]
+
+proc readOrPersistMachineId(path: string): string =
+  if path.len == 0:
+    return ""
+  try:
+    if fileExists(path):
+      let existing = readFile(path).strip()
+      if existing.len > 0 and existing.toLowerAscii != "localhost":
+        return existing
+  except CatchableError:
+    discard
+  try:
+    let parent = path.splitPath.head
+    if parent.len > 0:
+      createDir(parent)
+    let generated = generateUuidV4()
+    writeFile(path, generated & "\n")
+    when not defined(windows):
+      try: setFilePermissions(path, {fpUserRead, fpUserWrite})
+      except CatchableError: discard
+    return generated
+  except CatchableError:
+    return ""
+
+proc resolveFallbackMachineId*(preferredPath: string = "", fallbackPath: string = ""): string =
+  let primary = if preferredPath.len > 0: preferredPath
+                else: getEnv("XDG_CONFIG_HOME", getHomeDir() / ".config") / "rhizo" / "machine_id"
+  result = readOrPersistMachineId(primary)
+  if result.len > 0:
+    return
+  let secondary = if fallbackPath.len > 0: fallbackPath
+                  else: getTempDir() / "rhizo_machine_id"
+  result = readOrPersistMachineId(secondary)
+  if result.len > 0:
+    return
+  return generateUuidV4()
+
 proc getMachineId*(): string =
   let envMid = getEnv("RHIZO_MACHINE_ID", "").strip()
   if envMid.len > 0: return envMid
@@ -49,12 +96,13 @@ proc getMachineId*(): string =
       except CatchableError:
         discard
 
-  return getHostNameStr()
+  return resolveFallbackMachineId()
 
 # Universal Redis / Valkey URL parser
-proc parseRedisUrl*(rawUrl: string): tuple[host: string, port: int, password: string, db: int, tls: bool] =
+proc parseRedisUrl*(rawUrl: string): tuple[host: string, port: int, username: string, password: string, db: int, tls: bool] =
   result.host = "127.0.0.1"
   result.port = 6379
+  result.username = ""
   result.password = ""
   result.db = 0
   result.tls = false
@@ -87,6 +135,8 @@ proc parseRedisUrl*(rawUrl: string): tuple[host: string, port: int, password: st
       result.port = parseInt(u.port)
     except ValueError:
       raise newException(ValueError, "Invalid port in Redis/Valkey URL: '" & u.port & "'")
+  if u.username.len > 0:
+    result.username = u.username
   if u.password.len > 0:
     result.password = u.password
   if u.path.len > 1:
@@ -94,6 +144,76 @@ proc parseRedisUrl*(rawUrl: string): tuple[host: string, port: int, password: st
       result.db = parseInt(u.path[1..^1])
     except ValueError:
       raise newException(ValueError, "Invalid database index in Redis/Valkey URL: '" & u.path[1..^1] & "'")
+
+proc normalizeRepoUrl*(raw: string): string =
+  ## Normalizes Git remote URLs (SSH SCP-style, ssh://, https://, http://, git://)
+  ## to lowercase host[:non-default-port]/path with scheme, userinfo, default ports
+  ## (:22 for ssh, :443 for https, :80 for http), trailing '/', and '.git' stripped.
+  var s = raw.strip()
+  if s.len == 0:
+    return ""
+
+  var scheme = ""
+  if "://" in s:
+    let parts = s.split("://", 1)
+    scheme = parts[0].toLowerAscii()
+    if scheme == "file":
+      return ""
+  else:
+    # Handle SCP-style SSH URL: [user@]host:org/repo.git
+    let colonIdx = s.find(':')
+    let slashIdx = s.find('/')
+    if colonIdx > 0 and (slashIdx < 0 or colonIdx < slashIdx):
+      var hostPart = s[0 ..< colonIdx]
+      let pathPart = s[colonIdx + 1 .. ^1]
+      if hostPart.len == 1 and hostPart[0] in {'A'..'Z', 'a'..'z'}:
+        return ""
+      let atIdx = hostPart.rfind('@')
+      if atIdx >= 0:
+        hostPart = hostPart[atIdx + 1 .. ^1]
+      s = "ssh://" & hostPart & "/" & pathPart.strip(chars = {'/'})
+      scheme = "ssh"
+    else:
+      return ""
+
+  var u: Uri
+  try:
+    u = parseUri(s)
+  except CatchableError:
+    return ""
+
+  var host = u.hostname.toLowerAscii().strip()
+  if host.len == 0:
+    return ""
+
+  let port = u.port.strip()
+  let isDefaultPort = (scheme in ["ssh", "git+ssh"] and port == "22") or
+                      (scheme == "https" and port == "443") or
+                      (scheme == "http" and port == "80") or
+                      (scheme == "git" and port == "9418")
+  if port.len > 0 and not isDefaultPort:
+    host.add(":" & port)
+
+  var path = u.path.toLowerAscii().strip(chars = {'/'})
+  while path.endsWith(".git"):
+    path = path[0 ..< path.len - 4].strip(chars = {'/'})
+  if path.len == 0:
+    return ""
+
+  return host & "/" & path
+
+proc repoSlugFromId*(repoId: string): string =
+  let cleaned = repoId.strip().strip(chars = {'/'})
+  if cleaned.len == 0:
+    return ""
+  var parts = cleaned.split('/')
+  while parts.len > 0 and parts[^1].len == 0:
+    parts.setLen(parts.len - 1)
+  if parts.len == 0:
+    return ""
+  result = parts[^1].toLowerAscii()
+  if result.endsWith(".git"):
+    result = result[0 ..< result.len - 4]
 
 type
   SettingSource* = enum
@@ -548,14 +668,129 @@ proc detectCurrentSessionId*(): string =
   if custom.len > 0: return custom
   return ""
 
+proc readCommittedTomlField(repoDir, field: string): string =
+  for cand in [".rhizo.toml", "rhizo.toml"]:
+    let p = repoDir / cand
+    if fileExists(p):
+      try:
+        let toml = parseSimpleToml(readFile(p))
+        for sec in ["", "project", "default"]:
+          if toml.hasKey(sec) and toml[sec].hasKey(field):
+            let v = toml[sec][field].strip()
+            if v.len > 0:
+              return v
+      except CatchableError:
+        discard
+  return ""
+
+proc getGitOriginUrl(repoDir: string): string =
+  ## Reads `[remote "origin"] url = ...` directly from `.git/config`
+  ## (handling worktree `.git` pointer files and `commondir`) with zero subprocess cost.
+  let dotGit = repoDir / ".git"
+  var gitDir = ""
+  if dirExists(dotGit):
+    gitDir = dotGit
+  elif fileExists(dotGit):
+    try:
+      for line in readFile(dotGit).splitLines():
+        let s = line.strip()
+        if s.startsWith("gitdir:"):
+          let raw = s[7..^1].strip()
+          gitDir = if isAbsolute(raw): raw else: normalizedPath(repoDir / raw)
+          break
+    except CatchableError:
+      return ""
+  if gitDir.len == 0:
+    return ""
+
+  var cfgCandidates: seq[string] = @[gitDir / "config"]
+  let commonDirFile = gitDir / "commondir"
+  if fileExists(commonDirFile):
+    try:
+      let raw = readFile(commonDirFile).strip()
+      if raw.len > 0:
+        let commonDir = if isAbsolute(raw): raw else: normalizedPath(gitDir / raw)
+        cfgCandidates.add(commonDir / "config")
+    except CatchableError:
+      discard
+
+  for cfgPath in cfgCandidates:
+    if not fileExists(cfgPath):
+      continue
+    try:
+      var inOrigin = false
+      for rawLine in readFile(cfgPath).splitLines():
+        let s = rawLine.strip()
+        if s.len == 0 or s.startsWith("#") or s.startsWith(";"):
+          continue
+        if s.startsWith("[") and s.endsWith("]"):
+          let sec = s[1 .. ^2].strip()
+          inOrigin = (sec.toLowerAscii() == "remote \"origin\"")
+          continue
+        if inOrigin:
+          let eqIdx = s.find('=')
+          if eqIdx > 0 and s[0 ..< eqIdx].strip().toLowerAscii() == "url":
+            let v = s[eqIdx + 1 .. ^1].strip()
+            if v.len > 0:
+              return v
+    except CatchableError:
+      discard
+  return ""
+
+proc resolveRepoId*(repoDir: string): string =
+  ## Resolves canonical repo identity in priority order:
+  ## 1. explicit `repo_id` in committed `.rhizo.toml`
+  ## 2. normalized `git remote get-url origin`
+  ## 3. first sorted root commit SHA (`git rev-list --max-parents=0 HEAD`)
+  if repoDir.len == 0 or not dirExists(repoDir):
+    return ""
+
+  let explicitId = readCommittedTomlField(repoDir, "repo_id")
+  if explicitId.len > 0:
+    return explicitId.toLowerAscii()
+
+  let originUrl = getGitOriginUrl(repoDir)
+  if originUrl.len > 0:
+    let norm = normalizeRepoUrl(originUrl)
+    if norm.len > 0:
+      return norm
+
+  try:
+    let (outp, code) = execCmdEx("git -C " & quoteShell(repoDir) & " rev-list --max-parents=0 HEAD")
+    if code == 0:
+      var roots: seq[string] = @[]
+      for line in outp.splitLines():
+        let trimmed = line.strip().toLowerAscii()
+        if trimmed.len > 0:
+          roots.add(trimmed)
+      if roots.len > 0:
+        roots.sort()
+        return roots[0]
+  except CatchableError:
+    discard
+  return ""
+
 proc resolveFullConfig*(cli: CliOverrides = CliOverrides()): RhizoConfig =
   # Step 0: Pre-load .env and .env.local into process environment
   loadDotEnv()
 
-  # Step 1: Initialize with default values (workspace-aware project detection)
+  # Step 1: Initialize with default values (canonical project identity)
+  # Priority: committed .rhizo.toml project -> normalized origin repo slug -> folder basename
   let repoRoot = findGitOrWorkspaceRoot(getCurrentDir())
-  let defProject = if repoRoot.len > 0 and repoRoot.splitPath.tail notin ["", "/", "Development"]:
+  let tomlProject = if repoRoot.len > 0: readCommittedTomlField(repoRoot, "project") else: ""
+  let remoteSlug = if repoRoot.len > 0 and tomlProject.len == 0:
+                     repoSlugFromId(normalizeRepoUrl(getGitOriginUrl(repoRoot)))
+                   else:
+                     ""
+  let folderName = if repoRoot.len > 0 and repoRoot.splitPath.tail notin ["", "/", "Development"]:
                      repoRoot.splitPath.tail
+                   else:
+                     ""
+  let canonicalProject = if tomlProject.len > 0: tomlProject
+                         elif remoteSlug.len > 0: remoteSlug
+                         else: folderName
+  let defProject = if canonicalProject.len > 0:
+                     canonicalProject
                    else:
                      getCurrentDir().splitPath.tail
 
@@ -564,10 +799,9 @@ proc resolveFullConfig*(cli: CliOverrides = CliOverrides()): RhizoConfig =
   let envProject = getEnvFirst("RHIZO_PROJECT", "A2A_PROJECT")
   let allowDrift = cli.allowDrift or (getEnv("RHIZO_ALLOW_DRIFT", "") in ["1", "true", "yes"])
   if not allowDrift and repoRoot.len > 0:
-    let repoName = repoRoot.splitPath.tail
-    if repoName.len > 0 and repoName notin ["default", "Development", ""]:
-      if envProject.len > 0 and envProject.toLowerAscii != repoName.toLowerAscii:
-        stderr.writeLine("Error: Environment variable RHIZO_PROJECT='" & envProject & "' does not match active repository project '" & repoName & "' (at " & repoRoot & ").")
+    if canonicalProject.len > 0 and canonicalProject.toLowerAscii notin ["default", "development", ""]:
+      if envProject.len > 0 and envProject.toLowerAscii != canonicalProject.toLowerAscii:
+        stderr.writeLine("Error: Environment variable RHIZO_PROJECT='" & envProject & "' does not match active repository project '" & canonicalProject & "' (at " & repoRoot & ").")
         stderr.writeLine("Aborting to prevent cross-project state corruption. Unset RHIZO_PROJECT, use --project, or pass --allow-drift.")
         quit(1)
   result = RhizoConfig(

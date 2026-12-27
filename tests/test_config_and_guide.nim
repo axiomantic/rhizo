@@ -617,3 +617,95 @@ suite "Rhizo Installer & Packaging Spec Verification Suite":
       for (k, existed, v) in saved:
         if existed: putEnv(k, v)
         else: delEnv(k)
+
+  test "parseRedisUrl parses TLS, ACL username, empty username, db, and rejects invalid schemes":
+    let p1 = parseRedisUrl("rediss://alice:s3cr3t@redis.example.com:6380/2")
+    check p1 == (host: "redis.example.com", port: 6380, username: "alice", password: "s3cr3t", db: 2, tls: true)
+
+    let p2 = parseRedisUrl("valkeys://bob:pw@valkey.internal:6379/5")
+    check p2 == (host: "valkey.internal", port: 6379, username: "bob", password: "pw", db: 5, tls: true)
+
+    let p3 = parseRedisUrl("redis://:pass@127.0.0.1:6379/0")
+    check p3 == (host: "127.0.0.1", port: 6379, username: "", password: "pass", db: 0, tls: false)
+
+    expect ValueError:
+      discard parseRedisUrl("http://127.0.0.1:6379/0")
+
+  test "normalizeRepoUrl, repoSlugFromId, and resolveRepoId handle SSH/HTTPS/ports/root-SHA fallback":
+    sandbox:
+      allow(nfos.osprocPluginInstance)
+      check normalizeRepoUrl("git@github.com:org/repo.git") == "github.com/org/repo"
+      check normalizeRepoUrl("https://github.com/org/repo.git") == "github.com/org/repo"
+      check normalizeRepoUrl("ssh://git@github.com:22/org/repo/") == "github.com/org/repo"
+      check normalizeRepoUrl("HTTPS://GitHub.COM:443/Org/My-Repo.git/") == "github.com/org/my-repo"
+      check normalizeRepoUrl("ssh://git@git.internal:2222/team/service.git") == "git.internal:2222/team/service"
+      check normalizeRepoUrl("file:///tmp/local-repo") == ""
+
+      check repoSlugFromId("github.com/org/my-repo") == "my-repo"
+      check repoSlugFromId("github.com/org/my-repo/") == "my-repo"
+
+      let repoDir = nextTmpDir("repo_id_test")
+      check execCmd("git -C " & quoteShell(repoDir) & " init -q") == 0
+      check execCmd("git -C " & quoteShell(repoDir) & " config user.email test@example.com") == 0
+      check execCmd("git -C " & quoteShell(repoDir) & " config user.name Test") == 0
+      writeFile(repoDir / "README.md", "hi\n")
+      check execCmd("git -C " & quoteShell(repoDir) & " add README.md") == 0
+      check execCmd("git -C " & quoteShell(repoDir) & " commit -q -m init") == 0
+
+      let (rootShaOut, rootCode) = execCmdEx("git -C " & quoteShell(repoDir) & " rev-list --max-parents=0 HEAD")
+      check rootCode == 0
+      let expectedRootSha = rootShaOut.strip().toLowerAscii()
+      check resolveRepoId(repoDir) == expectedRootSha
+
+      check execCmd("git -C " & quoteShell(repoDir) & " remote add origin git@github.com:Axiomantic/rhizo.git") == 0
+      check resolveRepoId(repoDir) == "github.com/axiomantic/rhizo"
+
+      writeFile(repoDir / ".rhizo.toml", "repo_id = \"custom/canonical-id\"\nproject = \"canonical-proj\"\n")
+      check resolveRepoId(repoDir) == "custom/canonical-id"
+
+  test "resolveFallbackMachineId persists non-localhost UUID and falls back cleanly":
+    let tmpMid = nextTmpDir("mid_test")
+    let primaryPath = tmpMid / "sub" / "machine_id"
+    let fallbackPath = tmpMid / "fallback_machine_id"
+    let id1 = resolveFallbackMachineId(primaryPath, fallbackPath)
+    check id1.len == 36
+    check id1.toLowerAscii != "localhost"
+    check id1.count('-') == 4
+    check resolveFallbackMachineId(primaryPath, fallbackPath) == id1
+
+    let unwritablePrimary = tmpMid / "blocker_file"
+    writeFile(unwritablePrimary, "not-a-dir")
+    let idFb = resolveFallbackMachineId(unwritablePrimary / "machine_id", fallbackPath)
+    check idFb.len == 36
+    check idFb.toLowerAscii != "localhost"
+    check fileExists(fallbackPath)
+    check resolveFallbackMachineId(unwritablePrimary / "machine_id", fallbackPath) == idFb
+
+  test "resolveFullConfig resolves canonical project across mismatched checkout folder names":
+    let saved = saveAndScrubRhizoEnv()
+    defer: restoreEnv(saved)
+    let dirA = nextTmpDir("checkout_laptop_a")
+    let dirB = nextTmpDir("checkout_box_b")
+    for d in [dirA, dirB]:
+      check execCmd("git -C " & quoteShell(d) & " init -q") == 0
+      check execCmd("git -C " & quoteShell(d) & " remote add origin git@github.com:Axiomantic/shared-proj.git") == 0
+
+    setCurrentDir(dirA)
+    let cfgA = resolveFullConfig()
+    setCurrentDir(dirB)
+    let cfgB = resolveFullConfig()
+    check cfgA.project == "shared-proj"
+    check cfgB.project == "shared-proj"
+
+    # Committed .rhizo.toml project overrides remote slug and folder basename
+    writeFile(dirA / ".rhizo.toml", "project = \"explicit-canon\"\n")
+    setCurrentDir(dirA)
+    let cfgExplicit = resolveFullConfig()
+    check cfgExplicit.project == "explicit-canon"
+    putEnv("RHIZO_PROJECT", "explicit-canon")
+    let cfgMatchingEnv = resolveFullConfig()
+    check cfgMatchingEnv.project == "explicit-canon"
+    putEnv("RHIZO_PROJECT", "wrong-proj")
+    expect CliExitError:
+      discard resolveFullConfig()
+    setCurrentDir(initialWorkingDir)

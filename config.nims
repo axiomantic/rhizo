@@ -1,5 +1,7 @@
 import std/os
 
+switch("define", "ssl")
+
 when not defined(windows) and not defined(wasm) and not defined(emscripten):
   let repoRoot = thisDir()
   switch("passC", "-ffile-prefix-map=" & repoRoot & "=/rhizo")

@@ -8,7 +8,8 @@ import std/[
 ]
 when defined(posix):
   import posix
-import config, redis, guide, routing, lexicon, update, changelog_data, upgrade_notify, session_crypto, journal, std/[net, asyncdispatch, httpclient]
+import config, redis, redis_conn, guide, routing, lexicon, update, changelog_data, upgrade_notify, session_crypto, journal, std/[net, asyncdispatch, httpclient]
+export redis_conn
 
 when defined(inProcessTest):
   template quit(code: int = 0) = testQuit(code)
@@ -255,21 +256,21 @@ proc getOpenSslExe*(): string =
         return candidate
   return "openssl"
 
+proc getSecretFilePath*(cfg: RhizoConfig = RhizoConfig()): string =
+  if cfg.secretFile.len > 0:
+    return cfg.secretFile
+  let secretFileEnv = getEnv("RHIZO_SECRET_FILE", "")
+  if secretFileEnv.len > 0:
+    return secretFileEnv
+  return getHomeDir() / ".config" / "rhizo" / "secret"
+
 proc getSecret*(cfg: RhizoConfig = RhizoConfig()): string =
   if cfg.secret.len > 0:
     return cfg.secret
   let envSecret = getEnv("RHIZO_SECRET", "")
   if envSecret.len > 0:
     return envSecret
-  let secretFile = if cfg.secretFile.len > 0:
-    cfg.secretFile
-  else:
-    let secretFileEnv = getEnv("RHIZO_SECRET_FILE", "")
-    let home = getHomeDir()
-    let rhizoSecret = home / ".config" / "rhizo" / "secret"
-    let locSecret = home / ".config" / "rhizo" / "secret"
-    let defSecret = if fileExists(rhizoSecret): rhizoSecret elif fileExists(locSecret): locSecret else: rhizoSecret
-    if secretFileEnv.len > 0: secretFileEnv else: defSecret
+  let secretFile = getSecretFilePath(cfg)
   if fileExists(secretFile):
     return readFile(secretFile).strip()
 
@@ -393,6 +394,65 @@ proc computeSha256*(data: string): string =
 proc computeGateToken*(mergeTreeSha, testOutputHash: string): string =
   computeSha256(mergeTreeSha.strip() & ":" & testOutputHash.strip())
 
+proc keyIdOf*(secret: string): string =
+  ## Non-secret 8-char hex fingerprint of the cluster HMAC secret.
+  computeSha256(secret)[0..7]
+
+proc verifyEnvelopeHmac*(
+  secret, canonical, expectedSig: string,
+  incomingKeyId: string = ""
+): tuple[ok: bool, diagnostic: string] =
+  if verifyHmac(secret, canonical, expectedSig):
+    return (true, "")
+  let incKid = incomingKeyId.strip().toLowerAscii()
+  if incKid.len > 0:
+    let locKid = keyIdOf(secret)
+    if incKid != locKid:
+      return (false, "HMAC key mismatch (local key_id " & locKid & " != sender key_id " & incKid & ") — sync cluster secret with 'rhizo secret export' / 'rhizo secret import'")
+  return (false, "")
+
+proc hmacRejectReason(diag, defaultMsg: string): string =
+  if diag.len > 0: diag else: defaultMsg
+
+proc doSecretExport*(cfg: RhizoConfig, asJson: bool = false): string =
+  let secret = getSecret(cfg)
+  let kid = keyIdOf(secret)
+  if asJson:
+    return $(%*{"secret": secret, "key_id": kid})
+  return secret
+
+proc doSecretImport*(cfg: RhizoConfig, rawHex: string): string =
+  let cleaned = rawHex.strip().toLowerAscii()
+  if cleaned.len < 32 or (cleaned.len mod 2) != 0:
+    raise newException(ValueError, "Invalid secret: must be an even-length hex string of at least 32 characters")
+  for c in cleaned:
+    if c notin HexDigits:
+      raise newException(ValueError, "Invalid secret: contains non-hex character '" & $c & "'")
+  let targetPath = getSecretFilePath(cfg)
+  let parent = targetPath.splitPath.head
+  if parent.len > 0:
+    createDir(parent)
+  writeFile(targetPath, cleaned)
+  secureFilePermissions(targetPath)
+  let kid = keyIdOf(cleaned)
+  return "Imported cluster secret (key_id: " & kid & ") to " & targetPath
+
+proc isAgentLocalMachine*(cfg: RhizoConfig, client: Redis, agentName: string): bool =
+  ## Returns true if the target agent runs on the local machine (or has no remote identity recorded).
+  if client == nil or agentName.len == 0:
+    return true
+  try:
+    let aKey = cfg.prefix & "agent:" & sanitizeIdentifier(agentName)
+    let rMid = client.hGet(aKey, "machine_id")
+    if rMid != redisNil and rMid.strip().len > 0:
+      return rMid.strip() == getMachineId()
+    let rHost = client.hGet(aKey, "host")
+    if rHost != redisNil and rHost.strip().len > 0:
+      return rHost.strip() == getHostNameStr()
+  except CatchableError:
+    discard
+  return true
+
 
 proc getOriginHostname*(): string =
   let envH = getEnv("RHIZO_HOSTNAME", "")
@@ -413,13 +473,7 @@ proc getPassArg*(cfg: RhizoConfig = RhizoConfig()): string =
   let envSecret = getEnv("RHIZO_SECRET", "")
   if envSecret.len > 0:
     return "env:RHIZO_SECRET"
-  let secretFile = if cfg.secretFile.len > 0:
-    cfg.secretFile
-  else:
-    let secretFileEnv = getEnv("RHIZO_SECRET_FILE", "")
-    let home = getHomeDir()
-    let configDir = home / ".config" / "rhizo"
-    if secretFileEnv.len > 0: secretFileEnv else: configDir / "secret"
+  let secretFile = getSecretFilePath(cfg)
   if fileExists(secretFile):
     return "file:" & secretFile
   discard getSecret(cfg)
@@ -527,18 +581,6 @@ proc formatRedisValue*(val: RedisValue, cmd: string = ""): string =
     for item in val.listVal:
       parts.add(formatRedisValue(item))
     parts.join("\n")
-
-proc openRedisClient*(redisUrl: string): Redis =
-  let parsed = parseRedisUrl(redisUrl)
-  result = open(parsed.host, parsed.port.Port)
-  try:
-    if parsed.password.len > 0:
-      result.auth(parsed.password)
-    if parsed.db != 0:
-      discard result.select(parsed.db)
-  except CatchableError as e:
-    try: result.close() except CatchableError: discard
-    raise e
 
 proc connectRedis*(redisUrl: string): Redis =
   try:
@@ -1291,6 +1333,7 @@ proc doRemindTickFallback*(cfg: RhizoConfig): string =
         env["body"] = %rtext
         env["timestamp"] = %ts
         env["sig"] = %sig
+        env["key_id"] = %keyIdOf(secret)
         env["reminder_id"] = %remId
         env["priority"] = %prio
         discard client.rPush(cfg.prefix & "inbox:" & toAgent, $env)
@@ -1759,8 +1802,9 @@ proc doDrain*(cfg: RhizoConfig, name: string, count: int = 50, format: string = 
     # Validate HMAC (accounting for transparent rerouting if present)
     let originalTo = parsed.getOrDefault("original_recipient").getStr(parsed.getOrDefault("rerouted_from").getStr(toAgent))
     let canonical = id & "|" & fromAgent & "|" & originalTo & "|" & msgType & "|" & subject & "|" & body & "|" & ts
-    if not verifyHmac(secret, canonical, sig):
-      stderr.writeLine("[RHIZO SECURITY] WARNING: Dropping unauthenticated/tampered message (ID: " & id & ")")
+    let (hmacOk, hmacDiag) = verifyEnvelopeHmac(secret, canonical, sig, parsed.getOrDefault("key_id").getStr(""))
+    if not hmacOk:
+      stderr.writeLine("[RHIZO SECURITY] WARNING: " & hmacRejectReason(hmacDiag, "Dropping unauthenticated/tampered message") & " (ID: " & id & ")")
       continue
 
     # Verify Ed25519 Session Signature if present
@@ -1960,6 +2004,7 @@ proc buildShutdownPayload*(cfg: RhizoConfig, reason: string = "bus shutdown"): s
   node["body"] = %reason
   node["timestamp"] = %ts
   node["sig"] = %sig
+  node["key_id"] = %keyIdOf(secret)
   return $node
 
 proc doNuke*(cfg: RhizoConfig, asJson: bool = false): string =
@@ -2904,6 +2949,7 @@ proc doSend*(cfg: RhizoConfig, toAgent, msgType, fromAgent, subject, body: strin
   node["body"] = %finalBody
   node["timestamp"] = %ts
   node["sig"] = %sig
+  node["key_id"] = %keyIdOf(secret)
   if sessionSig.len > 0:
     node["session_sig"] = %sessionSig
   if sessionPubHex.len > 0:
@@ -2994,7 +3040,8 @@ proc doSend*(cfg: RhizoConfig, toAgent, msgType, fromAgent, subject, body: strin
         let hasListener = client.exists(cfg.prefix & "listener:" & resolvedTo)
         let depth = try: client.lLen(cfg.prefix & "inbox:" & resolvedTo) except CatchableError: 0
         let sess = resolveAgentSession(cfg, resolvedTo)
-        let isCodex = sess.harness == "codex" and sess.threadId.len > 0
+        let isLocalAgent = isAgentLocalMachine(cfg, client, resolvedTo)
+        let isCodex = sess.harness == "codex" and sess.threadId.len > 0 and isLocalAgent
         let isAck = msgType in ["reply", "ack"] or complete
         var outObj = newJObject()
         outObj["status"] = %"ENQUEUED"
@@ -3031,7 +3078,8 @@ proc doSend*(cfg: RhizoConfig, toAgent, msgType, fromAgent, subject, body: strin
         let hasListener = client.exists(cfg.prefix & "listener:" & resolvedTo)
         let depth = try: client.lLen(cfg.prefix & "inbox:" & resolvedTo) except CatchableError: 0
         let sess = resolveAgentSession(cfg, resolvedTo)
-        let isCodex = sess.harness == "codex" and sess.threadId.len > 0
+        let isLocalAgent = isAgentLocalMachine(cfg, client, resolvedTo)
+        let isCodex = sess.harness == "codex" and sess.threadId.len > 0 and isLocalAgent
         let isAck = msgType in ["reply", "ack"] or complete
         let statusStr = if isAlive: "ACTIVE" else: "OFFLINE"
         let listenerStr = if hasListener: "LISTENING" else: "NO_LISTENER"
@@ -3611,7 +3659,9 @@ proc doListen*(cfg: RhizoConfig, name: string, timeoutSec: int = -1, notify: boo
           else:
             try:
               let node = parseJson(currentVal)
-              if node.getOrDefault("pid").getInt(0) == myPid and node.getOrDefault("host").getStr("") == myHost:
+              let nMid = node.getOrDefault("machine_id").getStr("")
+              let nHost = node.getOrDefault("host").getStr("")
+              if node.getOrDefault("pid").getInt(0) == myPid and (nMid == myMid or (nMid.len == 0 and nHost == myHost)):
                 isMyLock = true
             except CatchableError:
               discard
@@ -3653,8 +3703,9 @@ proc doListen*(cfg: RhizoConfig, name: string, timeoutSec: int = -1, notify: boo
       # Validate HMAC (accounting for transparent rerouting if present)
       let originalTo = parsed.getOrDefault("original_recipient").getStr(parsed.getOrDefault("rerouted_from").getStr(toAgent))
       let canonical = id & "|" & fromAgent & "|" & originalTo & "|" & msgType & "|" & subject & "|" & body & "|" & ts
-      if not verifyHmac(secret, canonical, sig):
-        stderr.writeLine("[RHIZO SECURITY] WARNING: Dropping unauthenticated/tampered message (ID: " & id & ")")
+      let (hmacOk, hmacDiag) = verifyEnvelopeHmac(secret, canonical, sig, parsed.getOrDefault("key_id").getStr(""))
+      if not hmacOk:
+        stderr.writeLine("[RHIZO SECURITY] WARNING: " & hmacRejectReason(hmacDiag, "Dropping unauthenticated/tampered message") & " (ID: " & id & ")")
         if not isForever:
           let elapsed = int(getTime().toUnix() - startTime)
           remaining = max(0, effectiveTimeout - elapsed)
@@ -3930,7 +3981,9 @@ proc doListen*(cfg: RhizoConfig, name: string, timeoutSec: int = -1, notify: boo
       let currentVal = client.get(listenerKey)
       if currentVal != redisNil and currentVal.len > 0:
         let node = parseJson(currentVal)
-        if node.getOrDefault("pid").getInt(0) == myPid and node.getOrDefault("host").getStr("") == myHost:
+        let nMid = node.getOrDefault("machine_id").getStr("")
+        let nHost = node.getOrDefault("host").getStr("")
+        if node.getOrDefault("pid").getInt(0) == myPid and (nMid == myMid or (nMid.len == 0 and nHost == myHost)):
           discard client.del(@[listenerKey])
     except CatchableError:
       discard
@@ -4285,7 +4338,7 @@ proc doRouter*(cfg: RhizoConfig, action: string = "start", daemon: bool = false,
         endpointCandidates.add(ep)
 
     # 3. Verify liveness & sweep archived/stale agents before renewing heartbeat/listener
-    let nowEpoch = getTime().toUnix()
+    let nowEpoch = getRedisTime(client)
     var deadEndpoints = initHashSet[string]()
     var knownReachableEndpoint: tuple[lsAddr: string, csrfToken: string, valid: bool] = ("", "", false)
 
@@ -4457,8 +4510,9 @@ proc doRouter*(cfg: RhizoConfig, action: string = "start", daemon: bool = false,
 
     let originalTo = parsed.getOrDefault("original_recipient").getStr(parsed.getOrDefault("rerouted_from").getStr(toAgent))
     let canonical = id & "|" & fromAgent & "|" & originalTo & "|" & msgType & "|" & subject & "|" & body & "|" & ts
-    if not verifyHmac(secret, canonical, sig):
-      stderr.writeLine("[RHIZO SECURITY] WARNING: Router dropping unauthenticated message (ID: " & id & ")")
+    let (hmacOk, hmacDiag) = verifyEnvelopeHmac(secret, canonical, sig, parsed.getOrDefault("key_id").getStr(""))
+    if not hmacOk:
+      stderr.writeLine("[RHIZO SECURITY] WARNING: " & hmacRejectReason(hmacDiag, "Router dropping unauthenticated message") & " (ID: " & id & ")")
       continue
 
     let sessionSig = parsed.getOrDefault("session_sig").getStr("")
@@ -4653,6 +4707,7 @@ proc doEnqueue*(cfg: RhizoConfig, queueName, msgType, fromAgent, subject, body: 
   node["body"] = %finalBody
   node["timestamp"] = %ts
   node["sig"] = %sig
+  node["key_id"] = %keyIdOf(secret)
   if sessionSig.len > 0:
     node["session_sig"] = %sessionSig
   if sessionPubHex.len > 0:
@@ -4796,8 +4851,11 @@ proc isRunCancelled*(client: Redis, cfg: RhizoConfig, runId: string): bool =
       let ts = parsed.getOrDefault("timestamp").getStr("")
       let sig = parsed.getOrDefault("sig").getStr("")
       let canonical = normRunId & "|" & reason & "|" & byAgent & "|" & ts
-      if sig.len > 0 and verifyHmac(secret, canonical, sig):
+      let (hmacOk, hmacDiag) = verifyEnvelopeHmac(secret, canonical, sig, parsed.getOrDefault("key_id").getStr(""))
+      if sig.len > 0 and hmacOk:
         return true
+      elif hmacDiag.len > 0:
+        stderr.writeLine("[RHIZO SECURITY] WARNING: " & hmacDiag & " (run_id: " & normRunId & ")")
   except CatchableError:
     discard
   return false
@@ -4900,8 +4958,9 @@ proc doWork*(cfg: RhizoConfig, queueName: string, timeoutSec: int = -1, runId: s
 
     # Validate HMAC
     let canonical = id & "|" & fromAgent & "|" & toAgent & "|" & msgType & "|" & subject & "|" & body & "|" & ts
-    if not verifyHmac(secret, canonical, sig):
-      stderr.writeLine("[RHIZO SECURITY] WARNING: Dropping unauthenticated/tampered message (ID: " & id & ")")
+    let (hmacOk, hmacDiag) = verifyEnvelopeHmac(secret, canonical, sig, parsed.getOrDefault("key_id").getStr(""))
+    if not hmacOk:
+      stderr.writeLine("[RHIZO SECURITY] WARNING: " & hmacRejectReason(hmacDiag, "Dropping unauthenticated/tampered message") & " (ID: " & id & ")")
       if not isForever:
         let elapsed = int(getTime().toUnix() - startTime)
         remaining = max(0, effectiveTimeout - elapsed)
@@ -5021,8 +5080,9 @@ proc doClaim*(cfg: RhizoConfig, queueName: string, timeoutSec: int = -1, leaseSe
       let isEncrypted = parsed.getOrDefault("encrypted").getBool(false)
 
       let canonical = id & "|" & fromAgent & "|" & toAgent & "|" & msgType & "|" & subject & "|" & body & "|" & ts
-      if not verifyHmac(secret, canonical, sig):
-        stderr.writeLine("[RHIZO SECURITY] WARNING: Dropping unauthenticated/tampered task (ID: " & id & ")")
+      let (hmacOk, hmacDiag) = verifyEnvelopeHmac(secret, canonical, sig, parsed.getOrDefault("key_id").getStr(""))
+      if not hmacOk:
+        stderr.writeLine("[RHIZO SECURITY] WARNING: " & hmacRejectReason(hmacDiag, "Dropping unauthenticated/tampered task") & " (ID: " & id & ")")
         quit(1)
 
       let sessionSig = parsed.getOrDefault("session_sig").getStr("")
@@ -5113,8 +5173,9 @@ proc decryptBlackboardValue(raw: string, secret: string, cfg: RhizoConfig, conte
   if parts.len >= 3:
     let sig = parts[1]
     let cipher = parts[2..^1].join(":")
-    if not verifyHmac(secret, cipher, sig):
-      stderr.writeLine("[RHIZO SECURITY] WARNING: Dropping unauthenticated/tampered blackboard entry: " & contextMsg)
+    let (hmacOk, hmacDiag) = verifyEnvelopeHmac(secret, cipher, sig)
+    if not hmacOk:
+      stderr.writeLine("[RHIZO SECURITY] WARNING: " & hmacRejectReason(hmacDiag, "Dropping unauthenticated/tampered blackboard entry") & ": " & contextMsg)
       quit(1)
     try:
       return decryptAes(cipher, secret, cfg)
@@ -5315,6 +5376,7 @@ proc doCancelSet*(cfg: RhizoConfig, runId, reason, byAgent: string, ttlSec: int 
   n["by"] = %normBy
   n["timestamp"] = %ts
   n["sig"] = %sig
+  n["key_id"] = %keyIdOf(secret)
   n["cancelled"] = %true
   echo $n
 
@@ -5335,8 +5397,9 @@ proc doCancelCheck*(cfg: RhizoConfig, runId: string, rawOutput: bool = false, ex
     let sig = parsed.getOrDefault("sig").getStr("")
     let canonical = normRunId & "|" & reason & "|" & byAgent & "|" & ts
 
-    if sig.len == 0 or not verifyHmac(secret, canonical, sig):
-      stderr.writeLine("[RHIZO SECURITY] WARNING: Dropping unauthenticated/tampered cancellation token (run_id: " & normRunId & ")")
+    let (hmacOk, hmacDiag) = verifyEnvelopeHmac(secret, canonical, sig, parsed.getOrDefault("key_id").getStr(""))
+    if sig.len == 0 or not hmacOk:
+      stderr.writeLine("[RHIZO SECURITY] WARNING: " & hmacRejectReason(hmacDiag, "Dropping unauthenticated/tampered cancellation token") & " (run_id: " & normRunId & ")")
       if exitCodeOnUncancelled:
         quit(1)
       return
@@ -5904,8 +5967,9 @@ proc doRequest*(cfg: RhizoConfig, toAgent, fromAgent, subject, body: string, tim
 
     # Validate HMAC
     let canonical = id & "|" & sender & "|" & toTarget & "|" & msgType & "|" & subj & "|" & bdy & "|" & ts
-    if not verifyHmac(secret, canonical, sig):
-      stderr.writeLine("[RHIZO SECURITY] WARNING: Dropping unauthenticated/tampered reply (ID: " & id & ")")
+    let (hmacOk, hmacDiag) = verifyEnvelopeHmac(secret, canonical, sig, parsed.getOrDefault("key_id").getStr(""))
+    if not hmacOk:
+      stderr.writeLine("[RHIZO SECURITY] WARNING: " & hmacRejectReason(hmacDiag, "Dropping unauthenticated/tampered reply") & " (ID: " & id & ")")
       let elapsed = int(getTime().toUnix() - startTime)
       remaining = max(0, timeoutSec - elapsed)
       continue
@@ -5977,6 +6041,7 @@ proc doScatter*(cfg: RhizoConfig, targets, fromAgent, subject, body: string,
   node["body"] = %finalBody
   node["timestamp"] = %ts
   node["sig"] = %sig
+  node["key_id"] = %keyIdOf(secret)
   if sessionSig.len > 0:
     node["session_sig"] = %sessionSig
   if sessionPubHex.len > 0:
@@ -6049,8 +6114,9 @@ proc doScatter*(cfg: RhizoConfig, targets, fromAgent, subject, body: string,
 
       # Validate HMAC
       let rCanonical = id & "|" & sender & "|" & toTarget & "|" & msgType & "|" & subj & "|" & bdy & "|" & rts
-      if not verifyHmac(secret, rCanonical, rsig):
-        stderr.writeLine("[RHIZO SECURITY] WARNING: Dropping unauthenticated/tampered reply (ID: " & id & ")")
+      let (hmacOk, hmacDiag) = verifyEnvelopeHmac(secret, rCanonical, rsig, parsed.getOrDefault("key_id").getStr(""))
+      if not hmacOk:
+        stderr.writeLine("[RHIZO SECURITY] WARNING: " & hmacRejectReason(hmacDiag, "Dropping unauthenticated/tampered reply") & " (ID: " & id & ")")
         let elapsed = int(getTime().toUnix() - startTime)
         remaining = max(0, timeoutSec - elapsed)
         continue
@@ -6112,7 +6178,9 @@ proc doSub*(cfg: RhizoConfig, channel: string, timeoutSec: int = -1) =
     let parsed = parseRedisUrl(cfg.redisUrl)
     let r = await openAsync(parsed.host, parsed.port.Port)
     try:
-      if parsed.password.len > 0:
+      if parsed.username.len > 0:
+        await r.auth(parsed.username, parsed.password)
+      elif parsed.password.len > 0:
         await r.auth(parsed.password)
       if parsed.db != 0:
         discard await r.select(parsed.db)
@@ -6551,12 +6619,12 @@ proc doProbe*(cfg: RhizoConfig, agentName: string, jsonOutput: bool = false): st
   if agentActivity == redisNil: agentActivity = ""
 
   var lastSeenAgeSec = -1
+  let redisNow = getRedisTime(client)
   if lastSeen != redisNil and lastSeen.len > 0:
     try:
       let lsEpoch = parseIsoOrUnix(lastSeen)
       if lsEpoch > 0:
-        let nowEpoch = getTime().toUnix()
-        lastSeenAgeSec = max(0, int(nowEpoch - lsEpoch))
+        lastSeenAgeSec = max(0, int(redisNow - lsEpoch))
     except CatchableError:
       lastSeenAgeSec = -1
 
@@ -6592,7 +6660,7 @@ proc doProbe*(cfg: RhizoConfig, agentName: string, jsonOutput: bool = false): st
         let v = client.get(cfg.prefix & "mock_time_offset")
         if v != redisNil and v.len > 0: parseInt(v) else: 0
       except CatchableError: 0
-      let nowSec = int(getTime().toUnix()) + mockOff
+      let nowSec = int(redisNow) + mockOff
       let activeUntil = max(tLease, tDeliv)
       if ((taskState in ["IN_PROGRESS", "CLAIMED"] and nowSec < tLease) or
           (taskState == "DELIVERED" and nowSec < activeUntil)):
@@ -8518,6 +8586,12 @@ proc printSubcommandHelp*(subcmd: string, args: seq[string] = @[]): bool =
     echo "Usage: rhizo get-secret"
     return true
 
+  of "secret":
+    echo "Usage:"
+    echo "  rhizo secret export [--json]"
+    echo "  rhizo secret import <hex>"
+    return true
+
   of "config":
     if subAction in ["redis-persistence", "persistence"]:
       echo "Usage: rhizo config redis-persistence [--status|--enable|--disable-warning]"
@@ -9971,7 +10045,16 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
         outObj["thread_id"] = %sess.threadId
         if sess.project.len > 0:
           outObj["project"] = %sess.project
-        let isCodex = sess.harness == "codex" and sess.threadId.len > 0
+        let isLocalAgent = block:
+          if sess.agent.len == 0: true
+          else:
+            try:
+              var c = openRedisClient(cfg.redisUrl)
+              defer: (try: c.close() except CatchableError: discard)
+              isAgentLocalMachine(cfg, c, sess.agent)
+            except CatchableError:
+              true
+        let isCodex = sess.harness == "codex" and sess.threadId.len > 0 and isLocalAgent
         outObj["native_wakeup_required"] = %isCodex
         if isCodex:
           outObj["wake_trigger"] = %"RHIZO_WAKE"
@@ -9985,6 +10068,15 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
         echo $outObj
       else:
         if action == "resolve":
+          let isLocalAgent = block:
+            if sess.agent.len == 0: true
+            else:
+              try:
+                var c = openRedisClient(cfg.redisUrl)
+                defer: (try: c.close() except CatchableError: discard)
+                isAgentLocalMachine(cfg, c, sess.agent)
+              except CatchableError:
+                true
           echo "Session Resolution:"
           echo "- Agent           : " & (if sess.agent.len > 0: sess.agent else: "(none)")
           echo "- Session Key     : " & (if sess.sessionKey.len > 0: sess.sessionKey else: "(none)")
@@ -9993,7 +10085,7 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
             echo "- Thread ID       : " & sess.threadId
           if sess.project.len > 0:
             echo "- Project         : " & sess.project
-          if sess.harness == "codex" and sess.threadId.len > 0:
+          if sess.harness == "codex" and sess.threadId.len > 0 and isLocalAgent:
             echo "- Native Wakeup   : Required"
             echo "  Tool Call       : send_message_to_thread(thread_id=\"" & sess.threadId & "\", message=\"RHIZO_WAKE\")"
         else:
@@ -10068,6 +10160,28 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
 
   of "get-secret":
     echo getSecret(cfg)
+
+  of "secret":
+    if args.len < 2:
+      stderr.writeLine("Usage: rhizo secret <export [--json] | import <hex>>")
+      quit(1)
+    let action = args[1].toLowerAscii()
+    case action
+    of "export":
+      let asJson = ("--json" in rawArgs) or ("-j" in rawArgs)
+      echo doSecretExport(cfg, asJson)
+    of "import":
+      if args.len < 3:
+        stderr.writeLine("Error: 'rhizo secret import' requires a hex secret argument")
+        quit(1)
+      try:
+        echo doSecretImport(cfg, args[2])
+      except ValueError as e:
+        stderr.writeLine("Error: " & e.msg)
+        quit(1)
+    else:
+      stderr.writeLine("Error: Unknown secret action '" & action & "'. Valid actions: export, import.")
+      quit(1)
 
   of "request":
     var toAgent = ""

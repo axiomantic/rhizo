@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Multi-Host Cluster Foundation Phase 1 (`config.nims`, `src/redis_conn.nim`, `src/config.nim`, `src/journal.nim`, `src/upgrade_notify.nim`, `src/rhizo.nim`)**:
+  - Enabled `-d:ssl` by default in `config.nims` and added shared TLS/ACL-aware `openRedisClient` + `getRedisTime` in `src/redis_conn.nim` (defaulting strictly to `CVerifyPeer`, supporting `RHIZO_REDIS_TLS_CA` and `RHIZO_REDIS_TLS_INSECURE=1`, and passing ACL username + explicit timeouts).
+  - Updated `parseRedisUrl` to extract `username`, added `normalizeRepoUrl`, `repoSlugFromId`, and `resolveRepoId` (`.rhizo.toml` `repo_id` → normalized `origin` URL → sorted root commit SHA), updated `resolveFullConfig` canonical project identity and drift guard, and persisted a generated UUIDv4 via `resolveFallbackMachineId` when kernel/OS machine IDs are absent.
+  - Added 8-char hex `key_id` fingerprints (`keyIdOf`) to signed envelopes, shared `verifyEnvelopeHmac` mismatch diagnostics across `drain`, `listen`, `router`, `work`, `claim`, `blackboard`, `cancel`, `request`, and `scatter`, and `rhizo secret export [--json]` / `rhizo secret import <hex>` (`0600` secret file permissions).
+  - Added remote Codex wakeup guards (`isAgentLocalMachine`) in `rhizo send` and `rhizo session resolve`, `machine_id` listener ownership checks on heartbeat refresh/cleanup, `host` + `machine_id` fields and 2000ms TLS/ACL-aware Redis writes in `src/journal.nim`, and Redis `TIME` alignment in `doProbe` and `doRouter`.
+
+### Removed
+- Deleted duplicate plaintext/username-ignoring Redis connection logic in `src/journal.nim`, `src/upgrade_notify.nim`, and `src/rhizo.nim` in favor of shared `src/redis_conn.nim`.
+
 ## [0.2.42] - 2026-12-17
 
 ### Changed

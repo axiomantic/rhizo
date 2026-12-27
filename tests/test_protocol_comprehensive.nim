@@ -1049,3 +1049,137 @@ suite "Rhizo Router Liveness & Global Journal Audit Trail Suite":
       let delivered = parseJson(rPiCont.outStr.strip())
       check delivered["subject"].getStr() == "Pi Ping"
       check delivered["body"].getStr() == "deliver-in-continuous"
+
+  test "key_id mismatch diagnostic, legacy envelope fallback, and rhizo secret export/import":
+    sandbox:
+      allow(redisPluginInstance)
+      allow(nfos.osprocPluginInstance)
+      let tmpHome = nextTmpDir("rhizo_secret_keyid")
+      let secretA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+      let secretB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      let saved = saveAndInitProtoEnv(tmpHome, "secret_proj", secretA)
+      defer:
+        restoreProtoEnv(saved)
+        try: removeDir(tmpHome) except CatchableError: discard
+
+      let kidA = keyIdOf(secretA)
+      let kidB = keyIdOf(secretB)
+      check kidA.len == 8
+      check kidB.len == 8
+      check kidA != kidB
+
+      # Mismatched key_id emits actionable diagnostic naming both fingerprints
+      let canon = "m1|a|b|msg|subj|body|2026-12-27T00:00:00Z"
+      let sigB = computeHmacSha256(secretB, canon)
+      let (okMismatch, diagMismatch) = verifyEnvelopeHmac(secretA, canon, sigB, kidB)
+      check not okMismatch
+      check diagMismatch == "HMAC key mismatch (local key_id " & kidA & " != sender key_id " & kidB & ") — sync cluster secret with 'rhizo secret export' / 'rhizo secret import'"
+
+      # Legacy envelope without key_id fails cleanly without misleading key_id mismatch
+      let (okLegacy, diagLegacy) = verifyEnvelopeHmac(secretA, canon, sigB, "")
+      check not okLegacy
+      check diagLegacy == ""
+
+      # Matching secret succeeds
+      let sigA = computeHmacSha256(secretA, canon)
+      let (okMatch, diagMatch) = verifyEnvelopeHmac(secretA, canon, sigA, kidA)
+      check okMatch
+      check diagMatch == ""
+
+      # Test rhizo secret export / import round-trip, validation, and 0600 permissions
+      delEnv("RHIZO_SECRET")
+      let secretPath = tmpHome / ".config" / "rhizo" / "secret"
+      putEnv("RHIZO_SECRET_FILE", secretPath)
+
+      let rImpBad = runRhizoInProcess(["secret", "import", "not-valid-hex"])
+      check rImpBad.code != 0
+
+      let rImpShort = runRhizoInProcess(["secret", "import", "abcd1234"])
+      check rImpShort.code != 0
+
+      let rImpOk = runRhizoInProcess(["secret", "import", secretB])
+      check rImpOk.code == 0
+      check rImpOk.outStr.contains(kidB)
+      check fileExists(secretPath)
+      when not defined(windows):
+        let perms = getFilePermissions(secretPath)
+        check perms == {fpUserRead, fpUserWrite}
+
+      let rExpRaw = runRhizoInProcess(["secret", "export"])
+      check rExpRaw.code == 0
+      check rExpRaw.outStr.strip() == secretB
+
+      let rExpJson = runRhizoInProcess(["secret", "export", "--json"])
+      check rExpJson.code == 0
+      let expObj = parseJson(rExpJson.outStr.strip())
+      check expObj["secret"].getStr() == secretB
+      check expObj["key_id"].getStr() == kidB
+
+      # Drain emits key_id mismatch diagnostic when envelope signed by different secret
+      let agent = "kid_bot"
+      check runRhizoInProcess(["open", agent, "secret_proj"]).code == 0
+      var client = openRedisClient(testRedisUrl)
+      defer: (try: client.close() except CatchableError: discard)
+      let fakeEnv = $(%*{
+        "id": "msg_kid_mismatch",
+        "from": "remote",
+        "to": agent,
+        "type": "message",
+        "subject": "Mismatch",
+        "body": "secret mismatch",
+        "timestamp": "2026-12-27T00:00:00Z",
+        "sig": computeHmacSha256(secretA, "msg_kid_mismatch|remote|" & agent & "|message|Mismatch|secret mismatch|2026-12-27T00:00:00Z"),
+        "key_id": kidA
+      })
+      discard client.rPush(testPrefix & "inbox:" & agent, fakeEnv)
+      let rDrain = runRhizoInProcess(["drain", agent, "--json"])
+      check rDrain.code == 0
+      check rDrain.errStr.contains("HMAC key mismatch (local key_id " & kidB & " != sender key_id " & kidA & ")")
+
+  test "remote Codex wakeup guard omits send_message_to_thread for remote machine_id":
+    sandbox:
+      allow(redisPluginInstance)
+      allow(nfos.osprocPluginInstance)
+      let tmpHome = nextTmpDir("rhizo_codex_remote")
+      let secret = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+      let saved = saveAndInitProtoEnv(tmpHome, "codex_guard_proj", secret)
+      defer:
+        restoreProtoEnv(saved)
+        try: removeDir(tmpHome) except CatchableError: discard
+
+      var client = openRedisClient(testRedisUrl)
+      defer: (try: client.close() except CatchableError: discard)
+      let codexAgent = "codex_peer"
+      let myMid = getMachineId()
+
+      check runRhizoInProcess(["open", codexAgent, "codex_guard_proj"]).code == 0
+      let sessKey = "codex:thr_remote_guard_1"
+      let cfg = resolveFullConfig()
+      setRedisSessionMapping(cfg, sessKey, codexAgent, "codex_guard_proj", tmpHome)
+
+      # Local agent emits native_wakeup_required=true and send_message_to_thread
+      discard client.hSet(testPrefix & "agent:" & codexAgent, "machine_id", myMid)
+      let rLocal = runRhizoInProcess(["send", "--from", "orch", "--to", codexAgent, "--subject", "Local", "--body", "ping", "--json"])
+      check rLocal.code == 0
+      let localJson = parseJson(rLocal.outStr.strip())
+      check localJson.hasKey("native_wakeup_required")
+      check localJson["native_wakeup_required"].getBool() == true
+      check localJson["wake_tool_call"]["tool"].getStr() == "send_message_to_thread"
+
+      # Remote agent omits wakeup instruction in both send and session resolve
+      discard client.hSet(testPrefix & "agent:" & codexAgent, "machine_id", "remote-host-uuid-9999")
+      let rRemote = runRhizoInProcess(["send", "--from", "orch", "--to", codexAgent, "--subject", "Remote", "--body", "ping", "--json"])
+      check rRemote.code == 0
+      let remoteJson = parseJson(rRemote.outStr.strip())
+      check not remoteJson.hasKey("native_wakeup_required")
+      check not remoteJson.hasKey("wake_tool_call")
+
+      let rSessRemote = runRhizoInProcess(["session", "resolve", codexAgent, "--json"])
+      check rSessRemote.code == 0
+      let sessJson = parseJson(rSessRemote.outStr.strip())
+      check sessJson["native_wakeup_required"].getBool() == false
+      check not sessJson.hasKey("wake_tool_call")
+
+      # getRedisTime returns server Unix seconds close to wall clock
+      let serverNow = getRedisTime(client)
+      check abs(serverNow - getTime().toUnix()) < 60
