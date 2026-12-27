@@ -1199,6 +1199,36 @@ MD5sum: ccf2d4379d201c45c151c141f9b55c7e
 SHA256: 6b591fcd06a65ed400486d9d5bb549ddb7084124873633099653ca3ff3aee536
 
 Package: rhizo
+Version: 0.2.44
+Section: utils
+Priority: optional
+Architecture: amd64
+Maintainer: Axiomantic <info@axiomantic.org>
+Description: Message exchange and routing for software agents over Redis
+ Standalone CLI client for inter-agent communication using Redis data
+ structures without an intermediate background daemon. Includes HMAC-SHA256
+ authentication, dead-agent pruning, and optional AES-256-CBC encryption.
+Filename: rhizo_0.2.44_amd64.deb
+Size: 1166132
+MD5sum: e7d0b7fa678e1703acfd982f5be7f30e
+SHA256: 238832cdcaed92a83c55aa357f4b106028791ed67fadb523e3ac926271d449cb
+
+Package: rhizo
+Version: 0.2.44
+Section: utils
+Priority: optional
+Architecture: arm64
+Maintainer: Axiomantic <info@axiomantic.org>
+Description: Message exchange and routing for software agents over Redis
+ Standalone CLI client for inter-agent communication using Redis data
+ structures without an intermediate background daemon. Includes HMAC-SHA256
+ authentication, dead-agent pruning, and optional AES-256-CBC encryption.
+Filename: rhizo_0.2.44_arm64.deb
+Size: 1152374
+MD5sum: d939721accfe9c518f8cce256f48ebf4
+SHA256: 3ff3caa929ee51aa7cc8f214a6027f40f9f9a69370ae085b8fb7944740340014
+
+Package: rhizo
 Version: 0.2.4
 Section: utils
 Priority: optional
