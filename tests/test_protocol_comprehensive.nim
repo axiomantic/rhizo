@@ -6,7 +6,7 @@ import tripwire
 import tripwire/plugins/osproc as nfos
 import tripwire/plugins/httpclient as hf
 import ./plugins/redis_tripwire
-import std/[os, osproc, strutils, json, options, times, net, asyncdispatch, unittest]
+import std/[os, osproc, strutils, json, options, times, net, asyncdispatch, asyncnet, unittest]
 import config, redis, guide, routing, session_crypto, journal, rhizo
 import ./test_helpers
 
@@ -1183,3 +1183,64 @@ suite "Rhizo Router Liveness & Global Journal Audit Trail Suite":
       # getRedisTime returns server Unix seconds close to wall clock
       let serverNow = getRedisTime(client)
       check abs(serverNow - getTime().toUnix()) < 60
+
+  test "blackboard key_id embedding, legacy 3-part compatibility, and mismatch diagnostic":
+    let secretA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+    let secretB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    let kidA = keyIdOf(secretA)
+    let kidB = keyIdOf(secretB)
+    let cfg = RhizoConfig(encrypt: true)
+
+    # New 4-part format embeds 8-char key_id and decrypts cleanly with matching key
+    let encoded = encodeBlackboardValue("bb-secret-val", secretA, cfg)
+    check encoded.startsWith("aes256:" & kidA & ":")
+    check decryptBlackboardValue(encoded, secretA, cfg, "room:r, key:k") == "bb-secret-val"
+
+    # Wrong key emits actionable key_id mismatch diagnostic and aborts cleanly
+    let bbMismatch = captureIoSplit(proc() =
+      try:
+        discard decryptBlackboardValue(encoded, secretB, cfg, "room:r, key:k")
+        check false
+      except CliExitError as e:
+        check e.exitCode == 1
+    )
+    check bbMismatch.errStr.contains("HMAC key mismatch (local key_id " & kidB & " != sender key_id " & kidA & ")")
+
+    # Legacy 3-part format (aes256:<sig>:<cipher>) still decrypts cleanly
+    let encParts = encoded.split(":")
+    let legacyRaw = "aes256:" & encParts[2] & ":" & encParts[3..^1].join(":")
+    check decryptBlackboardValue(legacyRaw, secretA, cfg, "room:r, key:k") == "bb-secret-val"
+
+  test "openAsyncRedisClient enforces TLS handshake on rediss:// and never sends plaintext AUTH":
+    sandbox:
+      allow(redisPluginInstance)
+      let listener = newAsyncSocket(buffered = false)
+      defer: (try: listener.close() except CatchableError: discard)
+      listener.bindAddr(Port(0), "127.0.0.1")
+      listener.listen()
+      let (_, boundPort) = listener.getLocalAddr()
+      var receivedBytes = ""
+      var failedTls = false
+      proc runProbe() {.async.} =
+        proc runServer(): Future[void] {.async.} =
+          let peer = await listener.accept()
+          try:
+            receivedBytes = await peer.recv(64)
+          except CatchableError:
+            discard
+          finally:
+            try: peer.close() except CatchableError: discard
+        let srvFut = runServer()
+        let tlsUrl = "rediss://acluser:aclpass@127.0.0.1:" & $boundPort.int & "/0"
+        try:
+          let r = await openAsyncRedisClient(tlsUrl, connectTimeoutMs = -1, readTimeoutMs = -1)
+          try: await r.close() except CatchableError: discard
+        except CatchableError:
+          failedTls = true
+        await srvFut
+      waitFor runProbe()
+      check failedTls
+      check not receivedBytes.contains("AUTH")
+      check not receivedBytes.contains("acluser")
+      check not receivedBytes.contains("aclpass")
+      check receivedBytes.len >= 2 and receivedBytes[0] == '\x16' and receivedBytes[1] == '\x03'

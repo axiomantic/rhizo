@@ -5166,14 +5166,28 @@ proc doClaimRenew*(cfg: RhizoConfig, queueName, taskId: string, leaseSec: int = 
   echo res
 
 
-proc decryptBlackboardValue(raw: string, secret: string, cfg: RhizoConfig, contextMsg: string): string =
+proc isHexString(s: string): bool =
+  if s.len == 0: return false
+  for c in s:
+    if c notin HexDigits: return false
+  return true
+
+proc encodeBlackboardValue*(raw, secret: string, cfg: RhizoConfig): string =
+  let cipher = encryptAes(raw, secret, cfg)
+  let sig = computeHmacSha256(secret, cipher)
+  return "aes256:" & keyIdOf(secret) & ":" & sig & ":" & cipher
+
+proc decryptBlackboardValue*(raw: string, secret: string, cfg: RhizoConfig, contextMsg: string): string =
   if not raw.startsWith("aes256:"):
     return raw
   let parts = raw.split(":")
   if parts.len >= 3:
-    let sig = parts[1]
-    let cipher = parts[2..^1].join(":")
-    let (hmacOk, hmacDiag) = verifyEnvelopeHmac(secret, cipher, sig)
+    let (incomingKeyId, sig, cipher) =
+      if parts.len >= 4 and parts[1].len == 8 and isHexString(parts[1]) and parts[2].len == 64 and isHexString(parts[2]):
+        (parts[1], parts[2], parts[3..^1].join(":"))
+      else:
+        ("", parts[1], parts[2..^1].join(":"))
+    let (hmacOk, hmacDiag) = verifyEnvelopeHmac(secret, cipher, sig, incomingKeyId)
     if not hmacOk:
       stderr.writeLine("[RHIZO SECURITY] WARNING: " & hmacRejectReason(hmacDiag, "Dropping unauthenticated/tampered blackboard entry") & ": " & contextMsg)
       quit(1)
@@ -5192,9 +5206,7 @@ proc doBlackboard*(cfg: RhizoConfig, action, room: string, key: string = "", val
   let secret = getSecret(cfg)
   var finalVal = val
   if cfg.encrypt and (action == "set" or action == "append") and val.len > 0:
-    let cipher = encryptAes(val, secret, cfg)
-    let sig = computeHmacSha256(secret, cipher)
-    finalVal = "aes256:" & sig & ":" & cipher
+    finalVal = encodeBlackboardValue(val, secret, cfg)
 
   let res = runLuaScript(cfg.redisUrl, blackboardLua, blackboardSha, [cfg.prefix, action, room, key, finalVal, $effectiveTtl])
   if res == "(nil)":
@@ -5274,9 +5286,7 @@ proc doBlackboardLoad*(cfg: RhizoConfig, room, snapshotJson: string, ttlSec: int
       var encKv = newJObject()
       for k, v in toLoad["kv"].pairs:
         let rawStr = if v.kind == JString: v.getStr() else: $v
-        let cipher = encryptAes(rawStr, secret, cfg)
-        let sig = computeHmacSha256(secret, cipher)
-        encKv[k] = %("aes256:" & sig & ":" & cipher)
+        encKv[k] = %encodeBlackboardValue(rawStr, secret, cfg)
       toLoad["kv"] = encKv
 
     if toLoad.hasKey("lists") and toLoad["lists"].kind == JObject:
@@ -5286,9 +5296,7 @@ proc doBlackboardLoad*(cfg: RhizoConfig, room, snapshotJson: string, ttlSec: int
           var encArr = newJArray()
           for item in lv.elems:
             let rawStr = if item.kind == JString: item.getStr() else: $item
-            let cipher = encryptAes(rawStr, secret, cfg)
-            let sig = computeHmacSha256(secret, cipher)
-            encArr.add(%("aes256:" & sig & ":" & cipher))
+            encArr.add(%encodeBlackboardValue(rawStr, secret, cfg))
           encLists[lk] = encArr
         else:
           encLists[lk] = lv
@@ -6175,15 +6183,8 @@ proc doSub*(cfg: RhizoConfig, channel: string, timeoutSec: int = -1) =
   let normChan = sanitizeIdentifier(channel)
   let fullChan = cfg.prefix & "channel:" & normChan
   proc asyncSub(): Future[string] {.async.} =
-    let parsed = parseRedisUrl(cfg.redisUrl)
-    let r = await openAsync(parsed.host, parsed.port.Port)
+    let r = await openAsyncRedisClient(cfg.redisUrl)
     try:
-      if parsed.username.len > 0:
-        await r.auth(parsed.username, parsed.password)
-      elif parsed.password.len > 0:
-        await r.auth(parsed.password)
-      if parsed.db != 0:
-        discard await r.select(parsed.db)
       await r.subscribe(fullChan)
     except CatchableError as e:
       try: await r.close() except CatchableError: discard
@@ -10031,6 +10032,15 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
         stderr.writeLine("Error: Session not found for identifier: " & targetId)
         quit(1)
 
+      let isLocalAgent = block:
+        if sess.agent.len == 0: true
+        else:
+          try:
+            var c = openRedisClient(cfg.redisUrl)
+            defer: (try: c.close() except CatchableError: discard)
+            isAgentLocalMachine(cfg, c, sess.agent)
+          except CatchableError:
+            true
       if needThreadId:
         if sess.threadId.len > 0:
           echo sess.threadId
@@ -10045,15 +10055,6 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
         outObj["thread_id"] = %sess.threadId
         if sess.project.len > 0:
           outObj["project"] = %sess.project
-        let isLocalAgent = block:
-          if sess.agent.len == 0: true
-          else:
-            try:
-              var c = openRedisClient(cfg.redisUrl)
-              defer: (try: c.close() except CatchableError: discard)
-              isAgentLocalMachine(cfg, c, sess.agent)
-            except CatchableError:
-              true
         let isCodex = sess.harness == "codex" and sess.threadId.len > 0 and isLocalAgent
         outObj["native_wakeup_required"] = %isCodex
         if isCodex:
@@ -10068,15 +10069,6 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
         echo $outObj
       else:
         if action == "resolve":
-          let isLocalAgent = block:
-            if sess.agent.len == 0: true
-            else:
-              try:
-                var c = openRedisClient(cfg.redisUrl)
-                defer: (try: c.close() except CatchableError: discard)
-                isAgentLocalMachine(cfg, c, sess.agent)
-              except CatchableError:
-                true
           echo "Session Resolution:"
           echo "- Agent           : " & (if sess.agent.len > 0: sess.agent else: "(none)")
           echo "- Session Key     : " & (if sess.sessionKey.len > 0: sess.sessionKey else: "(none)")
