@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.43] - 2026-12-27
+
 ### Added
 - **Multi-Host Cluster Foundation Phase 1 (`config.nims`, `src/redis_conn.nim`, `src/config.nim`, `src/journal.nim`, `src/upgrade_notify.nim`, `src/rhizo.nim`)**:
   - Enabled `-d:ssl` by default in `config.nims` and added shared TLS/ACL-aware `openRedisClient`, `openAsyncRedisClient` (used by `doSub`), and `getRedisTime` in `src/redis_conn.nim` (defaulting strictly to `CVerifyPeer`, supporting `RHIZO_REDIS_TLS_CA` and `RHIZO_REDIS_TLS_INSECURE=1`, and passing ACL username + explicit timeouts after TLS handshake).
