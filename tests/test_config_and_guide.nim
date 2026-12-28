@@ -6,7 +6,7 @@ import tripwire
 import tripwire/plugins/osproc as nfos
 import ./plugins/redis_tripwire
 import std/[os, osproc, strutils, json, options, unittest]
-import config, redis, guide, lexicon, rhizo
+import config, capabilities, redis, guide, lexicon, rhizo
 import ./test_helpers
 
 let initialWorkingDir = getCurrentDir()
@@ -708,4 +708,31 @@ suite "Rhizo Installer & Packaging Spec Verification Suite":
     putEnv("RHIZO_PROJECT", "wrong-proj")
     expect CliExitError:
       discard resolveFullConfig()
+
+  test "capabilities detection, normalization, and affinity spec parsing with negative controls":
+    let saved = saveAndScrubRhizoEnv()
+    defer: restoreEnv(saved)
+
+    putEnv("RHIZO_OS", "macOS")
+    putEnv("RHIZO_ARCH", "AMD64")
+    check detectOs() == "darwin"
+    check detectArch() == "x86_64"
+
+    putEnv("RHIZO_OS", "Linux")
+    putEnv("RHIZO_ARCH", "aarch64")
+    check detectOs() == "linux"
+    check detectArch() == "arm64"
+
+    putEnv("RHIZO_CAPABILITIES", "Docker, gpu , docker")
+    check resolveCapabilities(@["metal,GPU", "nim"]) == @["docker", "gpu", "metal", "nim"]
+
+    let parsed = parseAffinitySpec("os=Darwin, arch=amd64, repo_id=GitHub.com/Org/Repo, cap=GPU, cap=Docker, cap=gpu")
+    check parsed["os"].getStr() == "darwin"
+    check parsed["arch"].getStr() == "x86_64"
+    check parsed["repo_id"].getStr() == "github.com/org/repo"
+    check parsed["capabilities"] == %*["docker", "gpu"]
+
+    for bad in ["", "   ", "os", "os=", "=linux", "os=linux,", "os=linux,,arch=arm64", "unknown=val", "os=linux,os=darwin"]:
+      expect ValueError:
+        discard parseAffinitySpec(bad)
     setCurrentDir(initialWorkingDir)

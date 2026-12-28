@@ -7,7 +7,7 @@ import tripwire/plugins/osproc as nfos
 import tripwire/plugins/httpclient as hf
 import ./plugins/redis_tripwire
 import std/[os, osproc, strutils, json, options, times, net, asyncdispatch, asyncnet, unittest]
-import config, redis, guide, routing, session_crypto, journal, rhizo
+import config, capabilities, redis, guide, routing, session_crypto, journal, rhizo
 import ./test_helpers
 
 let initialWorkingDir = getCurrentDir()
@@ -1244,3 +1244,132 @@ suite "Rhizo Router Liveness & Global Journal Audit Trail Suite":
       check not receivedBytes.contains("acluser")
       check not receivedBytes.contains("aclpass")
       check receivedBytes.len >= 2 and receivedBytes[0] == '\x16' and receivedBytes[1] == '\x03'
+
+  test "register.lua and directory.lua JSON preserve host/machine_id/os/arch/repo_id/capabilities including pipe characters":
+    sandbox:
+      allow(redisPluginInstance)
+      allow(nfos.osprocPluginInstance)
+      let tmpHome = nextTmpDir("dir_caps")
+      let saved = saveAndInitProtoEnv(tmpHome, "cap_dir_proj")
+      defer:
+        restoreProtoEnv(saved)
+        try: removeDir(tmpHome) except CatchableError: discard
+
+      var client = openRedisClient(testRedisUrl)
+      defer: (try: client.close() except CatchableError: discard)
+
+      putEnv("RHIZO_OS", "linux")
+      putEnv("RHIZO_ARCH", "amd64")
+      putEnv("RHIZO_CAPABILITIES", "cuda,docker")
+      check runRhizoInProcess(["open", "cap_worker", "worker", "--cap", "gpu,Docker", "--repo-id", "github.com/org/repo|pipe"]).code == 0
+      # Also place a pipe character in activity to verify delimiter safety
+      discard client.hSet(testPrefix & "agent:cap_worker", "activity", "build|stage=1|ok")
+
+      let rWho = runRhizoInProcess(["who", "*", "--json"])
+      check rWho.code == 0
+      let agents = parseJson(rWho.outStr.strip())
+      var found = false
+      for a in agents:
+        if a["agent"].getStr() == "cap_worker":
+          found = true
+          check a["host"].getStr().len > 0
+          check a["machine_id"].getStr().len > 0
+          check a["os"].getStr() == "linux"
+          check a["arch"].getStr() == "x86_64"
+          check a["repo_id"].getStr() == "github.com/org/repo|pipe"
+          check a["activity"].getStr() == "build|stage=1|ok"
+          check a["capabilities"] == %*["cuda", "docker", "gpu"]
+      check found
+
+      # Legacy agent missing os/arch/repo_id/capabilities still renders cleanly
+      discard runLuaScript(testRedisUrl, registerLua, registerSha, [testPrefix, "legacy_bare", "worker", "150", "cap_dir_proj", "0"])
+      let rWhoText = runRhizoInProcess(["who", "*"])
+      check rWhoText.code == 0
+      check rWhoText.outStr.contains("cap_worker")
+      check rWhoText.outStr.contains("linux/x86_64")
+      check rWhoText.outStr.contains("legacy_bare")
+
+  test "affinity queues enforce strict fail-closed matching, ordering, DLQ expiry, lease reclaim, and task.lua gate":
+    sandbox:
+      allow(redisPluginInstance)
+      allow(nfos.osprocPluginInstance)
+      let tmpHome = nextTmpDir("affinity_q")
+      let saved = saveAndInitProtoEnv(tmpHome, "affinity_proj", "dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd")
+      defer:
+        restoreProtoEnv(saved)
+        try: removeDir(tmpHome) except CatchableError: discard
+
+      var client = openRedisClient(testRedisUrl)
+      defer: (try: client.close() except CatchableError: discard)
+
+      let qName = "aff_jobs"
+      let cfg = resolveFullConfig()
+
+      # Register darwin worker, linux worker (with docker), and legacy bare worker (no os/arch/repo_id/caps)
+      discard runLuaScript(testRedisUrl, registerLua, registerSha, [testPrefix, "w_darwin", "worker", "150", "affinity_proj", "0", "mac-box", "mid-mac", "darwin", "arm64", "github.com/org/a", "metal"])
+      discard runLuaScript(testRedisUrl, registerLua, registerSha, [testPrefix, "w_linux", "worker", "150", "affinity_proj", "0", "lin-box", "mid-lin", "linux", "x86_64", "github.com/org/a", "docker,gpu"])
+      discard runLuaScript(testRedisUrl, registerLua, registerSha, [testPrefix, "w_legacy", "worker", "150", "affinity_proj", "0"])
+
+      # Enqueue: unconstrained task -> queue:{q}, constrained linux task -> queue:{q}:affinity
+      let idFree = doEnqueue(cfg, qName, "task", "orch", "Free", "any worker")
+      let idLin1 = doEnqueue(cfg, qName, "task", "orch", "Lin1", "first linux", requires = parseAffinitySpec("os=linux,cap=docker"))
+      let idLin2 = doEnqueue(cfg, qName, "task", "orch", "Lin2", "second linux", requires = parseAffinitySpec("os=linux"))
+      check client.lLen(testPrefix & "queue:{" & qName & "}") == 1
+      check client.lLen(testPrefix & "queue:{" & qName & "}:affinity") == 2
+
+      # Legacy worker missing os/caps fails closed and cannot steal affinity tasks
+      let rLeg = runRhizoInProcess(["claim", qName, "--worker", "w_legacy", "--timeout", "0"])
+      check rLeg.code == 0
+      let legObj = parseJson(rLeg.outStr.strip())
+      check legObj["id"].getStr() == idFree
+      check client.lLen(testPrefix & "queue:{" & qName & "}:affinity") == 2
+
+      # Re-enqueue an unconstrained task; darwin worker skips both linux tasks and claims unconstrained
+      let idFree2 = doEnqueue(cfg, qName, "task", "orch", "Free2", "any worker 2")
+      let rDar = runRhizoInProcess(["claim", qName, "--worker", "w_darwin", "--timeout", "0"])
+      check rDar.code == 0
+      check parseJson(rDar.outStr.strip())["id"].getStr() == idFree2
+      check client.lLen(testPrefix & "queue:{" & qName & "}:affinity") == 2
+
+      # Linux worker claims oldest affinity task first (idLin1)
+      let rLin1 = runRhizoInProcess(["claim", qName, "--worker", "w_linux", "--timeout", "0", "--lease", "10"])
+      check rLin1.code == 0
+      check parseJson(rLin1.outStr.strip())["id"].getStr() == idLin1
+
+      # Force lease expiry on idLin1 and confirm reclaim returns it to :affinity (not unconstrained queue)
+      discard client.zAdd(testPrefix & "leases:{" & qName & "}", 1, idLin1)
+      let rLin2 = runRhizoInProcess(["claim", qName, "--worker", "w_linux", "--timeout", "0"])
+      check rLin2.code == 0
+      let lin2Id = parseJson(rLin2.outStr.strip())["id"].getStr()
+      check lin2Id == idLin2
+      check client.lLen(testPrefix & "queue:{" & qName & "}") == 0
+      check client.lLen(testPrefix & "queue:{" & qName & "}:affinity") == 1
+
+      # Expired affinity task moves to DLQ on scan
+      let expiredId = doEnqueue(cfg, qName, "task", "orch", "DeadLin", "expired", requires = parseAffinitySpec("os=linux"), unmatchedTtl = 1)
+      var expNode = parseJson(client.lIndex(testPrefix & "queue:{" & qName & "}:affinity", 0))
+      expNode["expires_at"] = %(getTime().toUnix() - 5)
+      client.lSet(testPrefix & "queue:{" & qName & "}:affinity", 0, $expNode)
+      # Oldest item (idLin1) is claimed first; next scan visits and evicts expiredId to DLQ
+      let rDrainLin = runRhizoInProcess(["claim", qName, "--worker", "w_linux", "--timeout", "0"])
+      check rDrainLin.code == 0
+      check parseJson(rDrainLin.outStr.strip())["id"].getStr() == idLin1
+      let rExpireScan = runRhizoInProcess(["claim", qName, "--worker", "w_linux", "--timeout", "0"])
+      check rExpireScan.code == 0
+      check rExpireScan.outStr.strip().len == 0
+      check client.lLen(testPrefix & "queue:{" & qName & "}:affinity") == 0
+      check client.lLen(testPrefix & "queue:dlq:{" & qName & "}") == 1
+      check parseJson(client.lIndex(testPrefix & "queue:dlq:{" & qName & "}", 0))["id"].getStr() == expiredId
+
+      # task.lua create & claim enforce strict fail-closed requires check
+      let rCreate = runRhizoInProcess(["task", "create", "t_aff_1", "--title", "Linux GPU task", "--require", "os=linux,arch=x86_64,cap=gpu"])
+      check rCreate.code == 0
+      let rBadLegacy = runRhizoInProcess(["task", "claim", "t_aff_1", "--worker", "w_legacy", "--no-vine"])
+      check rBadLegacy.code != 0
+      check rBadLegacy.errStr.contains("ERR_CAPABILITY_MISMATCH")
+      let rBadDarwin = runRhizoInProcess(["task", "claim", "t_aff_1", "--worker", "w_darwin", "--no-vine"])
+      check rBadDarwin.code != 0
+      check rBadDarwin.errStr.contains("ERR_CAPABILITY_MISMATCH")
+      let rOkLinux = runRhizoInProcess(["task", "claim", "t_aff_1", "--worker", "w_linux", "--no-vine"])
+      check rOkLinux.code == 0
+      check rOkLinux.outStr.contains("CLAIMED task 't_aff_1'")

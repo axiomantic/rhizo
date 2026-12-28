@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Cluster Capabilities & Affinity Routing (`src/capabilities.nim`, `scripts/register.lua`, `scripts/directory.lua`, `scripts/enqueue.lua`, `scripts/claim.lua`, `scripts/task.lua`, `src/rhizo.nim`)**:
+  - Added cohesive `src/capabilities.nim` module with `detectOs`, `detectArch` (`RHIZO_OS` / `RHIZO_ARCH` overrides and canonical normalization), `resolveCapabilities` (`RHIZO_CAPABILITIES` + `--cap` flags, sorted unique lowercase), and strict `parseAffinitySpec` (`os`, `arch`, `repo_id`, repeatable `cap`; rejects malformed, empty, unknown, and conflicting keys).
+  - Extended `scripts/register.lua` (`ARGV[7..12]`) to write `host`, `machine_id`, `os`, `arch`, `repo_id`, and `capabilities` atomically in a single `HSET` (backward compatible when omitted), wired `--cap` and `--repo-id` on `rhizo open` (auto-detecting `repo_id` via `resolveRepoId`), and refreshed `repo_id` on `rhizo tag`.
+  - Added affinity queue routing (`queue:{<qname>}:affinity`) in `scripts/enqueue.lua` and strict fail-closed oldest-first scanning (`--scan-limit`, default `64`), expired-task DLQ eviction (`--unmatched-ttl` / `expires_at`), and affinity-preserving lease reclaim in `scripts/claim.lua`.
+  - Added optional `--require <spec>` constraint persistence and strict fail-closed `ERR_CAPABILITY_MISMATCH` enforcement on `rhizo task create` / `rhizo task claim` in `scripts/task.lua`.
+
+### Changed
+- **JSON Directory Output (`scripts/directory.lua`, `src/rhizo.nim`)**:
+  - Replaced pipe-delimited `agent|alive|...` directory rows and positional `split('|')` parsing with `cjson.encode` JSON object entries carrying `host`, `machine_id`, `os`, `arch`, `repo_id`, and `capabilities` (rendered as a JSON array in `rhizo who --json`), preserving values containing `|`.
+
+### Removed
+- Deleted redundant post-register `HSET machine_id` and `HSET host` calls after `doRegister` in `doOpen` (`src/rhizo.nim`).
+
 ## [0.2.44] - 2026-12-27
 
 ### Fixed

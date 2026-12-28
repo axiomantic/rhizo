@@ -5,6 +5,14 @@
 -- ARGV[2]: agent name (e.g. "alice")
 -- ARGV[3]: tags comma-separated (e.g. "rhizo,backend,ticket-104")
 -- ARGV[4]: heartbeat TTL seconds (default 150)
+-- ARGV[5]: optional project name
+-- ARGV[6]: optional force_steal flag (1 or 0)
+-- ARGV[7]: optional host name
+-- ARGV[8]: optional machine_id
+-- ARGV[9]: optional os (e.g. "darwin", "linux", "windows")
+-- ARGV[10]: optional arch (e.g. "arm64", "x86_64")
+-- ARGV[11]: optional repo_id
+-- ARGV[12]: optional capabilities CSV (sorted lowercase)
 
 local prefix = ARGV[1]
 local name = ARGV[2]
@@ -54,12 +62,42 @@ end
 
 -- 3. Add to active roster and store metadata
 redis.call('SADD', prefix .. 'active_agents', name)
+local hset_args = {
+    prefix .. 'agent:' .. name,
+    'tags', tags_csv,
+    'last_seen', now,
+    'heartbeat_ttl', ttl
+}
 if proj ~= "" then
-    redis.call('HSET', prefix .. 'agent:' .. name, 'tags', tags_csv, 'last_seen', now, 'heartbeat_ttl', ttl, 'project', proj)
+    table.insert(hset_args, 'project')
+    table.insert(hset_args, proj)
     redis.call('SADD', prefix .. 'tag:' .. string.lower(proj), name)
-else
-    redis.call('HSET', prefix .. 'agent:' .. name, 'tags', tags_csv, 'last_seen', now, 'heartbeat_ttl', ttl)
 end
+if ARGV[7] ~= nil and ARGV[7] ~= "" then
+    table.insert(hset_args, 'host')
+    table.insert(hset_args, ARGV[7])
+end
+if ARGV[8] ~= nil and ARGV[8] ~= "" then
+    table.insert(hset_args, 'machine_id')
+    table.insert(hset_args, ARGV[8])
+end
+if ARGV[9] ~= nil and ARGV[9] ~= "" then
+    table.insert(hset_args, 'os')
+    table.insert(hset_args, string.lower(ARGV[9]))
+end
+if ARGV[10] ~= nil and ARGV[10] ~= "" then
+    table.insert(hset_args, 'arch')
+    table.insert(hset_args, string.lower(ARGV[10]))
+end
+if ARGV[11] ~= nil and ARGV[11] ~= "" then
+    table.insert(hset_args, 'repo_id')
+    table.insert(hset_args, string.lower(ARGV[11]))
+end
+if ARGV[12] ~= nil then
+    table.insert(hset_args, 'capabilities')
+    table.insert(hset_args, string.lower(ARGV[12]))
+end
+redis.call('HSET', unpack(hset_args))
 
 -- 4. Index new tags
 for tag in string.gmatch(tags_csv, "([^,]+)") do

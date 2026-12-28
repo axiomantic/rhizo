@@ -8,7 +8,7 @@ import std/[
 ]
 when defined(posix):
   import posix
-import config, redis, redis_conn, guide, routing, lexicon, update, changelog_data, upgrade_notify, session_crypto, journal, std/[net, asyncdispatch, httpclient]
+import config, capabilities, redis, redis_conn, guide, routing, lexicon, update, changelog_data, upgrade_notify, session_crypto, journal, std/[net, asyncdispatch, httpclient]
 export redis_conn
 
 when defined(inProcessTest):
@@ -1344,11 +1344,20 @@ proc doRemindTickFallback*(cfg: RhizoConfig): string =
     return $(%*{"dispatched": 0, "error": e.msg})
 
 # Core Operations
-proc doRegister*(cfg: RhizoConfig, name, tags: string, ttl: int = -1, proj: string = "", forceSteal: bool = false): string =
+proc doRegister*(cfg: RhizoConfig, name, tags: string, ttl: int = -1, proj: string = "", forceSteal: bool = false,
+                 host: string = "", machineId: string = "", osName: string = "", arch: string = "",
+                 repoId: string = "", capabilitiesCsv: string = "", writeCapabilities: bool = false): string =
   let effectiveTtl = if ttl > 0: ttl elif cfg.heartbeatTtl > 0: cfg.heartbeatTtl else: 150
   let effectiveProj = if proj.len > 0: proj else: cfg.project
   let stealFlag = if forceSteal or cfg.forceSteal: "1" else: "0"
-  return runLuaScript(cfg.redisUrl, registerLua, registerSha, [cfg.prefix, sanitizeIdentifier(name), tags, $effectiveTtl, effectiveProj, stealFlag])
+  if writeCapabilities or host.len > 0 or machineId.len > 0 or osName.len > 0 or arch.len > 0 or repoId.len > 0 or capabilitiesCsv.len > 0:
+    return runLuaScript(cfg.redisUrl, registerLua, registerSha, [
+      cfg.prefix, sanitizeIdentifier(name), tags, $effectiveTtl, effectiveProj, stealFlag,
+      host, machineId, osName, arch, repoId, capabilitiesCsv
+    ])
+  return runLuaScript(cfg.redisUrl, registerLua, registerSha, [
+    cfg.prefix, sanitizeIdentifier(name), tags, $effectiveTtl, effectiveProj, stealFlag
+  ])
 
 proc doCheckInbox*(cfg: RhizoConfig, name: string, forceSteal: bool = false): int =
   var client = connectRedis(cfg.redisUrl)
@@ -2113,74 +2122,136 @@ proc doReset*(cfg: RhizoConfig, optProject: string = "", forceAll: bool = false,
     return "Reset project '" & proj & "' in namespace '" & cfg.prefix & "': closed " & $closedAgents.len & " agents, deleted " & $deletedCount & " keys."
 
 proc doTag*(cfg: RhizoConfig, name, action, tags: string): string =
-  return runLuaScript(cfg.redisUrl, tagLua, tagSha, [cfg.prefix, name.toLowerAscii, action.toLowerAscii, tags])
+  let normName = name.toLowerAscii
+  result = runLuaScript(cfg.redisUrl, tagLua, tagSha, [cfg.prefix, normName, action.toLowerAscii, tags])
+  if not result.startsWith("ERR"):
+    let repoId = resolveRepoId(findGitOrWorkspaceRoot(getCurrentDir()))
+    if repoId.len > 0:
+      try:
+        var client = connectRedis(cfg.redisUrl)
+        defer: (try: client.close() except CatchableError: discard)
+        discard client.hSet(cfg.prefix & "agent:" & normName, "repo_id", repoId)
+      except CatchableError:
+        discard
 
 proc formatDirectory*(raw: string): string =
   if raw.strip().len == 0:
     return "No agents found."
   var lines = raw.strip().splitLines()
-  var rows: seq[(string, string, string, string, string, string, string)] = @[]
+  var rows: seq[tuple[name, proj, status, listener, state, platform, tags, caps, host, machineId, repoId, activity: string]] = @[]
   for line in lines:
-    let parts = line.strip().split('|')
-    if parts.len >= 3:
-      let name = parts[0]
-      let isAlive = (parts[1] == "1")
-      let tags = parts[2]
-      let state = if parts.len > 3 and parts[3].len > 0: parts[3].toUpperAscii else: "IDLE"
-      let activity = if parts.len > 4: parts[4].strip() else: ""
-      let hasListener = (parts.len > 5 and parts[5] == "1")
-      let elapsedSec = if parts.len > 6: (try: parseInt(parts[6].strip()) except ValueError: 0) else: 0
-      let proj = if parts.len > 7: parts[7].strip() else: ""
+    let trimmed = line.strip()
+    if trimmed.len == 0:
+      continue
+    try:
+      let node = parseJson(trimmed)
+      if node.kind == JObject:
+        let name = node.getOrDefault("agent").getStr("")
+        let isAlive = (node.getOrDefault("alive").getInt(0) == 1)
+        let tags = node.getOrDefault("tags").getStr("")
+        let rawState = node.getOrDefault("state").getStr("")
+        let state = if rawState.len > 0: rawState.toUpperAscii else: "IDLE"
+        let activity = node.getOrDefault("activity").getStr("").strip()
+        let hasListener = (node.getOrDefault("has_listener").getInt(0) == 1)
+        let elapsedSec = node.getOrDefault("elapsed").getInt(0)
+        let proj = node.getOrDefault("project").getStr("").strip()
+        let host = node.getOrDefault("host").getStr("").strip()
+        let machineId = node.getOrDefault("machine_id").getStr("").strip()
+        let osName = node.getOrDefault("os").getStr("").strip()
+        let arch = node.getOrDefault("arch").getStr("").strip()
+        let repoId = node.getOrDefault("repo_id").getStr("").strip()
+        let caps = node.getOrDefault("capabilities").getStr("").strip()
 
-      let statusStr = if isAlive: "ACTIVE"
-                      elif elapsedSec < 60: "STALE (" & $elapsedSec & "s)"
-                      elif elapsedSec < 3600: "STALE (" & $(elapsedSec div 60) & "m)"
-                      else: "STALE (" & $(elapsedSec div 3600) & "h)"
+        let statusStr = if isAlive: "ACTIVE"
+                        elif elapsedSec < 60: "STALE (" & $elapsedSec & "s)"
+                        elif elapsedSec < 3600: "STALE (" & $(elapsedSec div 60) & "m)"
+                        else: "STALE (" & $(elapsedSec div 3600) & "h)"
 
-      let listenerStr = if hasListener: "LISTENING"
-                        elif isAlive: "DETACHED"
-                        else: "NO_LISTENER"
+        let listenerStr = if hasListener: "LISTENING"
+                          elif isAlive: "DETACHED"
+                          else: "NO_LISTENER"
 
-      rows.add((name, proj, statusStr, listenerStr, state, tags, activity))
-    elif line.strip().len > 0:
-      rows.add((line.strip(), "", "", "", "", "", ""))
+        let platformStr = if osName.len > 0 and arch.len > 0: osName & "/" & arch
+                          elif osName.len > 0: osName
+                          elif arch.len > 0: arch
+                          else: ""
+
+        rows.add((name, proj, statusStr, listenerStr, state, platformStr, tags, caps, host, machineId, repoId, activity))
+        continue
+    except JsonParsingError:
+      discard
+    rows.add((trimmed, "", "", "", "", "", "", "", "", "", "", ""))
 
   if rows.len == 0:
     return "No agents found."
 
-  result = "AGENT               PROJECT         STATUS           LISTENER     STATE        TAGS                ACTIVITY\n"
-  result.add("----------------------------------------------------------------------------------------------------------------------\n")
-  for (name, proj, status, listener, state, tags, activity) in rows:
-    result.add(name.alignLeft(20) & proj.alignLeft(16) & status.alignLeft(17) & listener.alignLeft(13) & state.alignLeft(13) & tags.alignLeft(20) & activity & "\n")
+  result = "AGENT               PROJECT         STATUS           LISTENER     STATE        PLATFORM        TAGS                CAPS                HOST                MACHINE_ID                           REPO                            ACTIVITY\n"
+  result.add("---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------\n")
+  for row in rows:
+    result.add(
+      row.name.alignLeft(20) &
+      row.proj.alignLeft(16) &
+      row.status.alignLeft(17) &
+      row.listener.alignLeft(13) &
+      row.state.alignLeft(13) &
+      row.platform.alignLeft(16) &
+      row.tags.alignLeft(20) &
+      row.caps.alignLeft(20) &
+      row.host.alignLeft(20) &
+      row.machineId.alignLeft(37) &
+      row.repoId.alignLeft(32) &
+      row.activity & "\n"
+    )
   result = result.strip()
 
 proc formatDirectoryJson*(raw: string): string =
   var list = newJArray()
   if raw.strip().len > 0:
     for line in raw.strip().splitLines():
-      let parts = line.strip().split('|')
-      if parts.len >= 3:
+      let trimmed = line.strip()
+      if trimmed.len == 0:
+        continue
+      try:
+        let node = parseJson(trimmed)
+        if node.kind != JObject:
+          continue
         var obj = newJObject()
-        let isAlive = (parts[1] == "1")
-        let hasListener = (parts.len > 5 and parts[5] == "1")
-        let elapsedSec = if parts.len > 6: (try: parseInt(parts[6].strip()) except ValueError: 0) else: 0
-        let proj = if parts.len > 7: parts[7].strip() else: ""
+        let isAlive = (node.getOrDefault("alive").getInt(0) == 1)
+        let hasListener = (node.getOrDefault("has_listener").getInt(0) == 1)
+        let elapsedSec = node.getOrDefault("elapsed").getInt(0)
+        let proj = node.getOrDefault("project").getStr("").strip()
+        let tagsCsv = node.getOrDefault("tags").getStr("")
+        let rawState = node.getOrDefault("state").getStr("")
+        let capsCsv = node.getOrDefault("capabilities").getStr("").strip()
 
-        obj["agent"] = %parts[0]
+        obj["agent"] = %node.getOrDefault("agent").getStr("")
         if proj.len > 0:
           obj["project"] = %proj
         obj["status"] = %(if isAlive: "ACTIVE" else: "STALE")
         var tagArr = newJArray()
-        if parts[2].len > 0:
-          for t in parts[2].split(','):
-            let trimmed = t.strip()
-            if trimmed.len > 0: tagArr.add(%trimmed)
+        if tagsCsv.len > 0:
+          for t in tagsCsv.split(','):
+            let tr = t.strip()
+            if tr.len > 0: tagArr.add(%tr)
         obj["tags"] = tagArr
-        obj["state"] = %(if parts.len > 3 and parts[3].len > 0: parts[3].toUpperAscii else: "IDLE")
-        obj["activity"] = %(if parts.len > 4: parts[4].strip() else: "")
+        obj["state"] = %(if rawState.len > 0: rawState.toUpperAscii else: "IDLE")
+        obj["activity"] = %node.getOrDefault("activity").getStr("").strip()
         obj["listener"] = %(if hasListener: "LISTENING" elif isAlive: "DETACHED" else: "NO_LISTENER")
         obj["elapsed_seconds"] = %elapsedSec
+        obj["host"] = %node.getOrDefault("host").getStr("").strip()
+        obj["machine_id"] = %node.getOrDefault("machine_id").getStr("").strip()
+        obj["os"] = %node.getOrDefault("os").getStr("").strip()
+        obj["arch"] = %node.getOrDefault("arch").getStr("").strip()
+        obj["repo_id"] = %node.getOrDefault("repo_id").getStr("").strip()
+        var capArr = newJArray()
+        if capsCsv.len > 0:
+          for c in capsCsv.split(','):
+            let cr = c.strip()
+            if cr.len > 0: capArr.add(%cr)
+        obj["capabilities"] = capArr
         list.add(obj)
+      except JsonParsingError:
+        discard
   return $list
 
 proc doDirectory*(cfg: RhizoConfig, filterTag: string = "", asJson: bool = false): string =
@@ -2297,7 +2368,7 @@ proc checkRedisPersistenceAdvisory*(cfg: RhizoConfig, agentName: string, client:
   except CatchableError:
     discard
 
-proc doOpen*(cfg: RhizoConfig, optName, optTags: string, rearmListen: bool = false, listenTimeoutSec: int = -1, forceSteal: bool = false, role: string = "", allowRoleId: bool = false) =
+proc doOpen*(cfg: RhizoConfig, optName, optTags: string, rearmListen: bool = false, listenTimeoutSec: int = -1, forceSteal: bool = false, role: string = "", allowRoleId: bool = false, caps: seq[string] = @[], repoId: string = "") =
   cleanupOldTmpFiles()
   randomize()
   var client = connectRedis(cfg.redisUrl)
@@ -2375,17 +2446,23 @@ proc doOpen*(cfg: RhizoConfig, optName, optTags: string, rearmListen: bool = fal
     saveLocalSessionMapping(sid, name, cfg.project, getCurrentDir())
     setRedisSessionMapping(cfg, sid, name, cfg.project, getCurrentDir())
 
-  discard doRegister(cfg, name, tags, cfg.heartbeatTtl, cfg.project, effectiveForceSteal)
+  let hostName = getHostNameStr()
+  let machineId = getMachineId()
+  let osName = detectOs()
+  let archName = detectArch()
+  let resolvedRepoId = if repoId.strip().len > 0: repoId.strip().toLowerAscii
+                       else: resolveRepoId(findGitOrWorkspaceRoot(getCurrentDir()))
+  let resolvedCaps = resolveCapabilities(caps)
+  let capsCsv = resolvedCaps.join(",")
+
+  discard doRegister(cfg, name, tags, cfg.heartbeatTtl, cfg.project, effectiveForceSteal,
+                     host = hostName, machineId = machineId, osName = osName, arch = archName,
+                     repoId = resolvedRepoId, capabilitiesCsv = capsCsv, writeCapabilities = true)
   if role.len > 0:
     try:
       discard client.hSet(cfg.prefix & "agent:" & name, "role", role)
     except CatchableError:
       discard
-  try:
-    discard client.hSet(cfg.prefix & "agent:" & name, "machine_id", getMachineId())
-    discard client.hSet(cfg.prefix & "agent:" & name, "host", getHostNameStr())
-  except CatchableError:
-    discard
   var sessionPubHex = ""
   try:
     sessionPubHex = bindAgentSessionPubkey(cfg, name, client, cfg.heartbeatTtl, forceRotate = true)
@@ -2414,6 +2491,11 @@ proc doOpen*(cfg: RhizoConfig, optName, optTags: string, rearmListen: bool = fal
     echo "- Session ID : ", sid
   echo "- Project    : ", cfg.project
   echo "- Tags       : ", tags
+  echo "- Platform   : ", osName, "/", archName
+  if resolvedRepoId.len > 0:
+    echo "- Repo ID    : ", resolvedRepoId
+  if capsCsv.len > 0:
+    echo "- Caps       : ", capsCsv
   if sessionPubHex.len > 0:
     echo "- Session Key: ", sessionPubHex
   echo "- Redis URL  : ", cfg.redisUrl, " (prefix: ", cfg.prefix, ")"
@@ -4656,7 +4738,8 @@ proc doUnlock*(cfg: RhizoConfig, lockName: string, ownerAgent: string = "", glob
     return ("Error: Cannot unlock '" & effectiveLock & "': not owner or lock not found.", 1)
 
 proc doEnqueue*(cfg: RhizoConfig, queueName, msgType, fromAgent, subject, body: string,
-                tags: seq[string] = @[], replyTo: string = "", msgId: string = "", customTs: string = ""): string =
+                tags: seq[string] = @[], replyTo: string = "", msgId: string = "", customTs: string = "",
+                requires: JsonNode = nil, unmatchedTtl: int = 0): string =
   randomize()
   let secret = getSecret(cfg)
   let normQueue = sanitizeIdentifier(queueName)
@@ -4713,10 +4796,15 @@ proc doEnqueue*(cfg: RhizoConfig, queueName, msgType, fromAgent, subject, body: 
   if sessionPubHex.len > 0:
     node["session_pubkey"] = %sessionPubHex
   node["encrypted"] = %cfg.encrypt
+  let isAffinity = requires != nil and requires.kind == JObject and requires.len > 0
+  if isAffinity:
+    node["requires"] = requires
+  if unmatchedTtl > 0:
+    node["expires_at"] = %(getTime().toUnix() + unmatchedTtl)
 
   let msgJson = $node
   let effectiveTtl = if cfg.messageTtl > 0: cfg.messageTtl else: 604800
-  discard runLuaScript(cfg.redisUrl, enqueueLua, enqueueSha, [cfg.prefix, normQueue, msgJson, $effectiveTtl])
+  discard runLuaScript(cfg.redisUrl, enqueueLua, enqueueSha, [cfg.prefix, normQueue, msgJson, $effectiveTtl, if isAffinity: "1" else: "0"])
   return id
 
 proc formatPulsesTable*(jsonStr: string): string =
@@ -4984,7 +5072,7 @@ proc doWork*(cfg: RhizoConfig, queueName: string, timeoutSec: int = -1, runId: s
 
 proc doAck*(cfg: RhizoConfig, queueName, taskId: string): int
 
-proc doClaim*(cfg: RhizoConfig, queueName: string, timeoutSec: int = -1, leaseSec: int = 120, rawOutput: bool = false, runId: string = "", explicitWorker: string = "") =
+proc doClaim*(cfg: RhizoConfig, queueName: string, timeoutSec: int = -1, leaseSec: int = 120, rawOutput: bool = false, runId: string = "", explicitWorker: string = "", scanLimit: int = 64) =
   let normQueue = sanitizeIdentifier(queueName)
   let secret = getSecret(cfg)
   let workerName = if explicitWorker.len > 0: sanitizeIdentifier(explicitWorker)
@@ -5017,13 +5105,14 @@ proc doClaim*(cfg: RhizoConfig, queueName: string, timeoutSec: int = -1, leaseSe
 
     var res = ""
     var exitCode = 0
+    let effectiveScanLimit = max(1, scanLimit)
     try:
-      let val = client.evalSha(claimSha, @[], @[cfg.prefix, normQueue, workerName, $leaseSec, "3"])
+      let val = client.evalSha(claimSha, @[], @[cfg.prefix, normQueue, workerName, $leaseSec, "3", $effectiveScanLimit])
       res = formatRedisValue(val)
     except RedisError as e:
       if "NOSCRIPT" in e.msg:
         try:
-          let val = client.eval(claimLua, @[], @[cfg.prefix, normQueue, workerName, $leaseSec, "3"])
+          let val = client.eval(claimLua, @[], @[cfg.prefix, normQueue, workerName, $leaseSec, "3", $effectiveScanLimit])
           res = formatRedisValue(val)
         except CatchableError:
           if not reconnectRedisClientMs(cfg.redisUrl, client, remainingMs, isForever):
@@ -8296,10 +8385,12 @@ proc printSubcommandHelp*(subcmd: string, args: seq[string] = @[]): bool =
     return true
 
   of "open", "register":
-    echo "Usage: rhizo open <agent_id> [tags] [--role <role>] [--listen/-l] [--force-steal] [--allow-role-id]"
+    echo "Usage: rhizo open <agent_id> [tags] [--role <role>] [--cap <csv>] [--repo-id <id>] [--listen/-l] [--force-steal] [--allow-role-id]"
     echo ""
     echo "Options:"
     echo "  --role <role>         Assign role (e.g. orchestrator, architect, worker) without embedding it in unique agent_id"
+    echo "  --cap <csv>           Advertise worker capabilities (repeatable, comma-separated; merged with RHIZO_CAPABILITIES)"
+    echo "  --repo-id <id>        Override auto-detected canonical repo_id"
     echo "  --id, --agent-id <id> Unique agent listener ID (from 'rhizo name', never a role name)"
     echo "  --allow-role-id       Bypass ERR_ROLE_AS_ID check"
     echo "  --listen, -l          Atomically arm listener after registration"
@@ -8331,12 +8422,13 @@ proc printSubcommandHelp*(subcmd: string, args: seq[string] = @[]): bool =
       echo "  --lease <sec>         Task claim lease duration in seconds (default: 120)"
     else:
       echo "Usage:"
-      echo "  rhizo claim <queue_name> [--timeout <sec>] [--lease 120] [--run-id <id>] [--raw]"
+      echo "  rhizo claim <queue_name> [--timeout <sec>] [--lease 120] [--scan-limit <N>] [--run-id <id>] [--raw]"
       echo "  rhizo claim renew <queue_name> <task_id> [--lease 120]"
       echo ""
       echo "Options:"
       echo "  --timeout <sec>       Seconds to wait for task claim (default: 0 / infinite)"
       echo "  --lease <sec>         Task claim lease duration in seconds (default: 120)"
+      echo "  --scan-limit <N>      Max affinity queue items to scan oldest-first (default: 64)"
       echo "  --run-id <id>         Run identifier for execution tracing"
       echo "  --raw                 Print bare task ID without formatting"
     return true
@@ -8419,12 +8511,14 @@ proc printSubcommandHelp*(subcmd: string, args: seq[string] = @[]): bool =
 
   of "enqueue":
     echo "Usage:"
-    echo "  rhizo enqueue <queue_name> --subject <subj> --body <body>"
-    echo "  rhizo enqueue --route <task_text> [--routes-file <file>] [--service-url <url>] [--model <model>] [--api-key <key>]"
+    echo "  rhizo enqueue <queue_name> --subject <subj> --body <body> [--require <spec>] [--unmatched-ttl <sec>]"
+    echo "  rhizo enqueue --route <task_text> [--require <spec>] [--unmatched-ttl <sec>] [--routes-file <file>] [--service-url <url>] [--model <model>] [--api-key <key>]"
     echo ""
     echo "Options:"
     echo "  --subject <subj>      Task subject line"
     echo "  --body <body>         Task payload body"
+    echo "  --require <spec>      Worker affinity constraints (os=...,arch=...,repo_id=...,cap=...)"
+    echo "  --unmatched-ttl <sec> Expire unmatched affinity task to DLQ after N seconds"
     echo "  --route <task_text>   Zero-shot semantic route task via System 1"
     return true
 
@@ -8672,7 +8766,7 @@ proc printSubcommandHelp*(subcmd: string, args: seq[string] = @[]): bool =
 
   of "task":
     case subAction
-    of "create": echo "Usage: rhizo task create <id> --title <title> [--deliverable <deliv>] [--spec <spec>] [--depends-on <ids>] [--target <worker|queue>]"
+    of "create": echo "Usage: rhizo task create <id> --title <title> [--deliverable <deliv>] [--spec <spec>] [--depends-on <ids>] [--target <worker|queue>] [--require <spec>]"
     of "claim": echo "Usage: rhizo task claim <id> [--worker <worker>] [--lease <sec>] [--strand <path>] [--no-vine]"
     of "progress": echo "Usage: rhizo task progress <id> --progress <text> [--renew <sec>]"
     of "gate-report": echo "Usage: rhizo task gate-report <id> --token <token> [--strand <path>]"
@@ -9167,6 +9261,8 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
     var csrfToken = ""
     var projId = ""
     var harness = ""
+    var caps: seq[string] = @[]
+    var repoId = ""
 
     var i = 1
     while i < args.len:
@@ -9204,6 +9300,10 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
       elif a == "--allow-role-id": allowRoleId = true
       elif a.startsWith("--tags="): tags = a[7..^1]
       elif a == "--tags" and i + 1 < args.len: tags = args[i+1]; inc i
+      elif a.startsWith("--cap="): caps.add(a[6..^1])
+      elif a == "--cap" and i + 1 < args.len: caps.add(args[i+1]); inc i
+      elif a.startsWith("--repo-id="): repoId = a[10..^1]
+      elif a == "--repo-id" and i + 1 < args.len: repoId = args[i+1]; inc i
       elif a.startsWith("--session="): sessionId = a[10..^1]
       elif a in ["--session", "--session-id", "--conv-id", "--conversation-id", "-s"] and i + 1 < args.len: sessionId = args[i+1]; inc i
       elif a.startsWith("--session-id="): sessionId = a[13..^1]
@@ -9223,7 +9323,7 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
         if name.len == 0: name = a
         elif tags.len == 0: tags = a
       else:
-        stderr.writeLine("Error: Unknown flag '" & a & "' for subcommand 'open'. Valid flags: --listen, -l, --listen-timeout, --force-steal, --agent, --name, --id, --agent-id, --role, --allow-role-id, --session, --session-id, --conv-id, --conversation-id, --ls-address, --address, --csrf-token, --token, --project-id, --harness, --tags")
+        stderr.writeLine("Error: Unknown flag '" & a & "' for subcommand 'open'. Valid flags: --listen, -l, --listen-timeout, --force-steal, --agent, --name, --id, --agent-id, --role, --allow-role-id, --cap, --repo-id, --session, --session-id, --conv-id, --conversation-id, --ls-address, --address, --csrf-token, --token, --project-id, --harness, --tags")
         quit(2)
       inc i
 
@@ -9233,7 +9333,7 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
     if sessionId.len > 0: putEnv("ANTIGRAVITY_CONVERSATION_ID", sessionId)
     var effectiveCfg = cfg
     if sessionId.len > 0: effectiveCfg.sessionId = sessionId
-    doOpen(effectiveCfg, name, tags, rearmListen, listenTimeout, forceSteal, role, allowRoleId)
+    doOpen(effectiveCfg, name, tags, rearmListen, listenTimeout, forceSteal, role, allowRoleId, caps, repoId)
 
   of "heartbeat":
     var explicitName = ""
@@ -10335,6 +10435,8 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
       var msgId = ""
       var customTs = ""
       var positionalText = ""
+      var requireRaw = ""
+      var unmatchedTtl = 0
 
       var i = 1
       while i < args.len:
@@ -10376,10 +10478,33 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
         elif a == "--id" and i + 1 < args.len: msgId = args[i+1]; inc i
         elif a.startsWith("--timestamp="): customTs = a[12..^1]
         elif a == "--timestamp" and i + 1 < args.len: customTs = args[i+1]; inc i
+        elif a.startsWith("--require="):
+          let val = a[10..^1]
+          if requireRaw.len > 0: requireRaw &= "," & val else: requireRaw = val
+        elif a == "--require" and i + 1 < args.len:
+          let val = args[i+1]
+          if requireRaw.len > 0: requireRaw &= "," & val else: requireRaw = val
+          inc i
+        elif a.startsWith("--unmatched-ttl="):
+          unmatchedTtl = parseRequiredInt(a[16..^1], "--unmatched-ttl")
+        elif a == "--unmatched-ttl" and i + 1 < args.len:
+          unmatchedTtl = parseRequiredInt(args[i+1], "--unmatched-ttl")
+          inc i
         elif not a.startsWith("-"):
           if positionalText.len == 0: positionalText = a
           else: positionalText.add(" " & a)
         inc i
+
+      var reqNode: JsonNode = nil
+      if requireRaw.len > 0:
+        try:
+          reqNode = parseAffinitySpec(requireRaw)
+        except ValueError as e:
+          stderr.writeLine("Error: Invalid --require spec: " & e.msg)
+          quit(2)
+      if unmatchedTtl < 0:
+        stderr.writeLine("Error: --unmatched-ttl must be >= 0")
+        quit(2)
 
       if body.len == 0 and positionalText.len > 0:
         body = positionalText
@@ -10405,7 +10530,7 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
       for t in decision.tags:
         if t notin finalTags: finalTags.add(t)
 
-      let id = doEnqueue(cfg, decision.targetQueue, msgType, fromAgent, subject, body, finalTags, replyTo, msgId, customTs)
+      let id = doEnqueue(cfg, decision.targetQueue, msgType, fromAgent, subject, body, finalTags, replyTo, msgId, customTs, reqNode, unmatchedTtl)
       echo id
     else:
       if args.len < 2:
@@ -10421,6 +10546,8 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
       var replyTo = ""
       var msgId = ""
       var customTs = ""
+      var requireRaw = ""
+      var unmatchedTtl = 0
 
       var i = 2
       while i < args.len:
@@ -10453,11 +10580,23 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
         elif a == "--id" and i + 1 < args.len: msgId = args[i+1]; inc i
         elif a.startsWith("--timestamp="): customTs = a[12..^1]
         elif a == "--timestamp" and i + 1 < args.len: customTs = args[i+1]; inc i
+        elif a.startsWith("--require="):
+          let val = a[10..^1]
+          if requireRaw.len > 0: requireRaw &= "," & val else: requireRaw = val
+        elif a == "--require" and i + 1 < args.len:
+          let val = args[i+1]
+          if requireRaw.len > 0: requireRaw &= "," & val else: requireRaw = val
+          inc i
+        elif a.startsWith("--unmatched-ttl="):
+          unmatchedTtl = parseRequiredInt(a[16..^1], "--unmatched-ttl")
+        elif a == "--unmatched-ttl" and i + 1 < args.len:
+          unmatchedTtl = parseRequiredInt(args[i+1], "--unmatched-ttl")
+          inc i
         elif not a.startsWith("-"):
           if subject == "": subject = a
           elif body == "": body = a
         else:
-          stderr.writeLine("Error: Unknown flag '" & a & "' for subcommand 'enqueue'. Valid flags: --subject, --title, -s, --body, --message, --text, -m, --from, --sender, --agent, --type, --tags, --reply-to, --id, --timestamp")
+          stderr.writeLine("Error: Unknown flag '" & a & "' for subcommand 'enqueue'. Valid flags: --subject, --title, -s, --body, --message, --text, -m, --from, --sender, --agent, --type, --tags, --reply-to, --id, --timestamp, --require, --unmatched-ttl")
           quit(2)
         inc i
 
@@ -10466,7 +10605,18 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
         stderr.writeLine("Usage: rhizo enqueue <queue_name> --subject <subj> --body <body>")
         quit(1)
 
-      let id = doEnqueue(cfg, queueName, msgType, fromAgent, subject, body, tags, replyTo, msgId, customTs)
+      var reqNode: JsonNode = nil
+      if requireRaw.len > 0:
+        try:
+          reqNode = parseAffinitySpec(requireRaw)
+        except ValueError as e:
+          stderr.writeLine("Error: Invalid --require spec: " & e.msg)
+          quit(2)
+      if unmatchedTtl < 0:
+        stderr.writeLine("Error: --unmatched-ttl must be >= 0")
+        quit(2)
+
+      let id = doEnqueue(cfg, queueName, msgType, fromAgent, subject, body, tags, replyTo, msgId, customTs, reqNode, unmatchedTtl)
       echo id
 
   of "route":
@@ -10744,6 +10894,7 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
       var rawOutput = false
       var runId = ""
       var explicitWorker = ""
+      var scanLimit = 64
 
       var i = 2
       while i < args.len:
@@ -10752,6 +10903,11 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
           lease = parseRequiredInt(a[8..^1], "--lease")
         elif a == "--lease" and i + 1 < args.len:
           lease = parseRequiredInt(args[i+1], "--lease")
+          inc i
+        elif a.startsWith("--scan-limit="):
+          scanLimit = parseRequiredInt(a[13..^1], "--scan-limit")
+        elif a == "--scan-limit" and i + 1 < args.len:
+          scanLimit = parseRequiredInt(args[i+1], "--scan-limit")
           inc i
         elif a.startsWith("--timeout="):
           timeout = parseRequiredInt(a[10..^1], "--timeout")
@@ -10783,11 +10939,15 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
         elif not a.startsWith("-"):
           timeout = parseRequiredInt(a, "timeout")
         else:
-          stderr.writeLine("Error: Unknown flag '" & a & "' for subcommand 'claim'. Valid flags: --lease, --timeout, --run-id, --worker, --agent, --agent-name, --raw, -r")
+          stderr.writeLine("Error: Unknown flag '" & a & "' for subcommand 'claim'. Valid flags: --lease, --scan-limit, --timeout, --run-id, --worker, --agent, --agent-name, --raw, -r")
           quit(2)
         inc i
 
-      doClaim(cfg, queueName, timeout, lease, rawOutput, runId, explicitWorker)
+      if scanLimit < 1:
+        stderr.writeLine("Error: --scan-limit must be >= 1")
+        quit(2)
+
+      doClaim(cfg, queueName, timeout, lease, rawOutput, runId, explicitWorker, scanLimit)
 
   of "ack":
     if args.len < 3:
@@ -11475,6 +11635,7 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
       var dependsOn = ""
       var target = ""
       var fencingKeys = ""
+      var requireRaw = ""
       var i = 2
       while i < args.len:
         let a = args[i]
@@ -11494,17 +11655,31 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
         elif a == "--worker" and i + 1 < args.len: target = args[i+1]; inc i
         elif a.startsWith("--fencing-keys="): fencingKeys = a[15..^1]
         elif a == "--fencing-keys" and i + 1 < args.len: fencingKeys = args[i+1]; inc i
+        elif a.startsWith("--require="):
+          let val = a[10..^1]
+          if requireRaw.len > 0: requireRaw &= "," & val else: requireRaw = val
+        elif a == "--require" and i + 1 < args.len:
+          let val = args[i+1]
+          if requireRaw.len > 0: requireRaw &= "," & val else: requireRaw = val
+          inc i
         elif not a.startsWith("-"):
           if taskId.len == 0: taskId = a
           elif title.len == 0: title = a
         else:
-          stderr.writeLine("Error: Unknown flag '" & a & "' for 'rhizo task create'. Valid flags: --title, --deliverable, --spec, --depends-on, --target, --assignee, --worker, --fencing-keys")
+          stderr.writeLine("Error: Unknown flag '" & a & "' for 'rhizo task create'. Valid flags: --title, --deliverable, --spec, --depends-on, --target, --assignee, --worker, --fencing-keys, --require")
           quit(2)
         inc i
       if taskId.len == 0:
-        stderr.writeLine("Error: Missing task id. Usage: rhizo task create <id> --title <title> [--deliverable <deliv>] [--spec <spec>] [--depends-on <ids>] [--target <worker|queue>]")
+        stderr.writeLine("Error: Missing task id. Usage: rhizo task create <id> --title <title> [--deliverable <deliv>] [--spec <spec>] [--depends-on <ids>] [--target <worker|queue>] [--require <spec>]")
         quit(1)
-      let res = doTask(cfg, "create", [taskId, title, deliverable, spec, dependsOn, target, fencingKeys])
+      var requiresJson = ""
+      if requireRaw.len > 0:
+        try:
+          requiresJson = $parseAffinitySpec(requireRaw)
+        except ValueError as e:
+          stderr.writeLine("Error: Invalid --require spec: " & e.msg)
+          quit(2)
+      let res = doTask(cfg, "create", [taskId, title, deliverable, spec, dependsOn, target, fencingKeys, requiresJson])
       if res.startsWith("ERR"):
         stderr.writeLine(res)
         quit(1)

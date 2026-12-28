@@ -24,6 +24,69 @@ local function split_csv(str)
     return t
 end
 
+local function parse_caps_set(csv)
+    local set = {}
+    if not csv or csv == false or csv == "" then return set end
+    for item in string.gmatch(csv, "([^,]+)") do
+        local tr = string.match(item, "^%s*(.-)%s*$")
+        if tr and tr ~= "" then
+            set[string.lower(tr)] = true
+        end
+    end
+    return set
+end
+
+local function check_worker_requires(prefix_str, worker, req_raw)
+    if not req_raw or req_raw == "" then
+        return true, ""
+    end
+    local ok, req = pcall(cjson.decode, req_raw)
+    if not ok or type(req) ~= "table" then
+        return false, "invalid requires JSON"
+    end
+    local w_meta = redis.call('HMGET', prefix_str .. "agent:" .. worker, 'os', 'arch', 'repo_id', 'capabilities')
+    local w_os = (w_meta[1] and w_meta[1] ~= false) and w_meta[1] or ""
+    local w_arch = (w_meta[2] and w_meta[2] ~= false) and w_meta[2] or ""
+    local w_repo = (w_meta[3] and w_meta[3] ~= false) and w_meta[3] or ""
+    local w_caps = parse_caps_set(w_meta[4])
+
+    for k, v in pairs(req) do
+        if k ~= "os" and k ~= "arch" and k ~= "repo_id" and k ~= "capabilities" then
+            if v ~= nil and v ~= false and v ~= cjson.null and v ~= "" then
+                return false, "unknown requirement key '" .. tostring(k) .. "'"
+            end
+        end
+    end
+    if req["os"] and req["os"] ~= cjson.null and tostring(req["os"]) ~= "" then
+        local want = string.lower(tostring(req["os"]))
+        if w_os == "" then return false, "missing os (requires '" .. want .. "')" end
+        if string.lower(w_os) ~= want then return false, "os '" .. w_os .. "' != '" .. want .. "'" end
+    end
+    if req["arch"] and req["arch"] ~= cjson.null and tostring(req["arch"]) ~= "" then
+        local want = string.lower(tostring(req["arch"]))
+        if w_arch == "" then return false, "missing arch (requires '" .. want .. "')" end
+        if string.lower(w_arch) ~= want then return false, "arch '" .. w_arch .. "' != '" .. want .. "'" end
+    end
+    if req["repo_id"] and req["repo_id"] ~= cjson.null and tostring(req["repo_id"]) ~= "" then
+        local want = string.lower(tostring(req["repo_id"]))
+        if w_repo == "" then return false, "missing repo_id (requires '" .. want .. "')" end
+        if string.lower(w_repo) ~= want then return false, "repo_id '" .. w_repo .. "' != '" .. want .. "'" end
+    end
+    local req_caps = req["capabilities"]
+    if req_caps ~= nil and req_caps ~= cjson.null then
+        if type(req_caps) ~= "table" then
+            return false, "invalid capabilities requirement"
+        end
+        for _, c in ipairs(req_caps) do
+            local want = string.lower(tostring(c or ""))
+            if want ~= "" and not w_caps[want] then
+                return false, "missing capability '" .. want .. "'"
+            end
+        end
+    end
+    return true, ""
+end
+
 local function are_dependencies_completed(prefix_str, dep_str)
     local deps = split_csv(dep_str)
     if #deps == 0 then return true end
@@ -48,6 +111,7 @@ if action == "create" then
     local depends_on = string.lower(ARGV[7] or "")
     local target = string.lower(ARGV[8] or "")
     local fencing_keys = ARGV[9] or ""
+    local requires_json = ARGV[10] or ""
 
     local task_key = prefix .. "task:" .. task_id
     if redis.call('EXISTS', task_key) == 1 then
@@ -67,6 +131,7 @@ if action == "create" then
         "depends_on", depends_on,
         "target", target,
         "fencing_keys", fencing_keys,
+        "requires", requires_json,
         "state", initial_state,
         "owner", "",
         "strand_path", "",
@@ -201,6 +266,13 @@ elseif action == "claim" then
     local active_task = redis.call('GET', prefix .. "agent_task:" .. worker)
     if active_task and active_task ~= false and active_task ~= "" and active_task ~= task_id then
         return redis.error_reply("ERR: Worker '" .. worker .. "' already holds active lease on task '" .. active_task .. "'. Complete or yield it first.")
+    end
+
+    -- Capability/affinity gate (strict fail-closed)
+    local req_raw = redis.call('HGET', task_key, "requires") or ""
+    local req_ok, req_err = check_worker_requires(prefix, worker, req_raw)
+    if not req_ok then
+        return redis.error_reply("ERR_CAPABILITY_MISMATCH: Worker '" .. worker .. "' does not satisfy task '" .. task_id .. "' requirements (" .. req_err .. ")")
     end
 
     local new_lease = now + lease_sec

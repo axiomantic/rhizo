@@ -55,7 +55,9 @@ local now = tonumber(redis.call('TIME')[1]) + mock_offset
 
 local result = {}
 for _, agent in ipairs(agents) do
-    local meta = redis.call('HMGET', prefix .. 'agent:' .. agent, 'tags', 'state', 'activity', 'last_seen', 'heartbeat_ttl', 'current_task', 'project')
+    local meta = redis.call('HMGET', prefix .. 'agent:' .. agent,
+        'tags', 'state', 'activity', 'last_seen', 'heartbeat_ttl', 'current_task', 'project',
+        'host', 'machine_id', 'os', 'arch', 'repo_id', 'capabilities')
     local tags = meta[1] or ""
     local state = meta[2]
     if not state or state == "" then state = "idle" end
@@ -64,6 +66,12 @@ for _, agent in ipairs(agents) do
     local hb_ttl = tonumber(meta[5]) or 150
     local cur_task = meta[6] or ""
     local proj = meta[7] or ""
+    local host = meta[8] or ""
+    local machine_id = meta[9] or ""
+    local os_name = meta[10] or ""
+    local arch = meta[11] or ""
+    local repo_id = meta[12] or ""
+    local capabilities = meta[13] or ""
     if cur_task == "" then
         local at = redis.call('GET', prefix .. 'agent_task:' .. agent)
         if at and at ~= false and at ~= "" then
@@ -112,7 +120,21 @@ for _, agent in ipairs(agents) do
         alive = 1
     end
 
-    -- Format: agent|alive|tags|state|activity|has_listener|elapsed|project
-    table.insert(result, agent .. "|" .. alive .. "|" .. tags .. "|" .. state .. "|" .. activity .. "|" .. has_listener .. "|" .. elapsed .. "|" .. proj)
+    table.insert(result, cjson.encode({
+        agent = agent,
+        alive = alive,
+        tags = tags,
+        state = state,
+        activity = activity,
+        has_listener = has_listener,
+        elapsed = elapsed,
+        project = proj,
+        host = host,
+        machine_id = machine_id,
+        os = os_name,
+        arch = arch,
+        repo_id = repo_id,
+        capabilities = capabilities
+    }))
 end
 return result
