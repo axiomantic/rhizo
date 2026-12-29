@@ -36,6 +36,22 @@ local function parse_caps_set(csv)
     return set
 end
 
+local function is_json_array(t)
+    if type(t) ~= "table" then return false end
+    local count = 0
+    local max_idx = 0
+    for k, _ in pairs(t) do
+        if type(k) ~= "number" or k < 1 or math.floor(k) ~= k then
+            return false
+        end
+        count = count + 1
+        if k > max_idx then
+            max_idx = k
+        end
+    end
+    return count == max_idx and count == #t
+end
+
 local function check_worker_requires(prefix_str, worker, req_raw)
     if not req_raw or req_raw == "" then
         return true, ""
@@ -74,7 +90,7 @@ local function check_worker_requires(prefix_str, worker, req_raw)
     end
     local req_caps = req["capabilities"]
     if req_caps ~= nil and req_caps ~= cjson.null then
-        if type(req_caps) ~= "table" then
+        if not is_json_array(req_caps) then
             return false, "invalid capabilities requirement"
         end
         for _, c in ipairs(req_caps) do

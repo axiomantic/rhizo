@@ -21,6 +21,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Removed
 - Deleted redundant post-register `HSET machine_id` and `HSET host` calls after `doRegister` in `doOpen` (`src/rhizo.nim`).
 
+### Fixed
+- **Cluster Phase 3 Hardening (`src/config.nim`, `scripts/claim.lua`, `scripts/task.lua`)**:
+  - Updated `getHostNameStr` (`src/config.nim`) to honor `RHIZO_HOSTNAME` before `getHostName()` and `HOSTNAME`, matching `getOriginHostname` and `getLocalHostName`.
+  - Added strict `is_json_array` validation for `requires.capabilities` in `scripts/claim.lua` and `scripts/task.lua` so non-array JSON objects fail closed (rejecting claim and returning `ERR_CAPABILITY_MISMATCH`).
+  - Cleaned up `attempts_key` (`HDEL`) on `expires_at` DLQ eviction in `scripts/claim.lua` when `item_dec["id"]` is non-empty and not `cjson.null`.
+
 ## [0.2.44] - 2026-12-27
 
 ### Fixed

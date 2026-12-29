@@ -1345,11 +1345,12 @@ suite "Rhizo Router Liveness & Global Journal Audit Trail Suite":
       check client.lLen(testPrefix & "queue:{" & qName & "}") == 0
       check client.lLen(testPrefix & "queue:{" & qName & "}:affinity") == 1
 
-      # Expired affinity task moves to DLQ on scan
+      # Expired affinity task moves to DLQ on scan and clears attempts_key entry
       let expiredId = doEnqueue(cfg, qName, "task", "orch", "DeadLin", "expired", requires = parseAffinitySpec("os=linux"), unmatchedTtl = 1)
       var expNode = parseJson(client.lIndex(testPrefix & "queue:{" & qName & "}:affinity", 0))
       expNode["expires_at"] = %(getTime().toUnix() - 5)
       client.lSet(testPrefix & "queue:{" & qName & "}:affinity", 0, $expNode)
+      discard client.hSet(testPrefix & "attempts:{" & qName & "}", expiredId, "2")
       # Oldest item (idLin1) is claimed first; next scan visits and evicts expiredId to DLQ
       let rDrainLin = runRhizoInProcess(["claim", qName, "--worker", "w_linux", "--timeout", "0"])
       check rDrainLin.code == 0
@@ -1360,6 +1361,17 @@ suite "Rhizo Router Liveness & Global Journal Audit Trail Suite":
       check client.lLen(testPrefix & "queue:{" & qName & "}:affinity") == 0
       check client.lLen(testPrefix & "queue:dlq:{" & qName & "}") == 1
       check parseJson(client.lIndex(testPrefix & "queue:dlq:{" & qName & "}", 0))["id"].getStr() == expiredId
+      check client.hExists(testPrefix & "attempts:{" & qName & "}", expiredId) == false
+
+      # Negative control: non-array JSON object for requires.capabilities fails closed in claim.lua
+      let badObjId = "bad_obj_caps_1"
+      let badObjPayload = $(%*{"id": badObjId, "kind": "task", "from": "orch", "title": "BadCaps", "body": "obj caps", "requires": {"capabilities": {"docker": true}}})
+      discard client.lPush(testPrefix & "queue:{" & qName & "}:affinity", badObjPayload)
+      let rBadObjClaim = runRhizoInProcess(["claim", qName, "--worker", "w_linux", "--timeout", "0"])
+      check rBadObjClaim.code == 0
+      check rBadObjClaim.outStr.strip().len == 0
+      check client.lLen(testPrefix & "queue:{" & qName & "}:affinity") == 1
+      discard client.del(testPrefix & "queue:{" & qName & "}:affinity")
 
       # task.lua create & claim enforce strict fail-closed requires check
       let rCreate = runRhizoInProcess(["task", "create", "t_aff_1", "--title", "Linux GPU task", "--require", "os=linux,arch=x86_64,cap=gpu"])
@@ -1370,6 +1382,14 @@ suite "Rhizo Router Liveness & Global Journal Audit Trail Suite":
       let rBadDarwin = runRhizoInProcess(["task", "claim", "t_aff_1", "--worker", "w_darwin", "--no-vine"])
       check rBadDarwin.code != 0
       check rBadDarwin.errStr.contains("ERR_CAPABILITY_MISMATCH")
+      # Negative control: raw Redis JSON object for requires.capabilities fails closed in task.lua (before w_linux holds a lease)
+      let rCreateBadObj = runRhizoInProcess(["task", "create", "t_aff_bad_obj", "--title", "Bad object caps"])
+      check rCreateBadObj.code == 0
+      discard client.hSet(testPrefix & "task:t_aff_bad_obj", "requires", """{"capabilities":{"docker":true}}""")
+      let rClaimBadObj = runRhizoInProcess(["task", "claim", "t_aff_bad_obj", "--worker", "w_linux", "--no-vine"])
+      check rClaimBadObj.code != 0
+      check rClaimBadObj.errStr.contains("ERR_CAPABILITY_MISMATCH")
+
       let rOkLinux = runRhizoInProcess(["task", "claim", "t_aff_1", "--worker", "w_linux", "--no-vine"])
       check rOkLinux.code == 0
       check rOkLinux.outStr.contains("CLAIMED task 't_aff_1'")

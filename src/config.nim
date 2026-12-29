@@ -18,6 +18,8 @@ when defined(macosx) or defined(macos) or defined(bsd):
   proc sysctlbyname(name: cstring, oldp: pointer, oldlenp: ptr csize_t, newp: pointer, newlen: csize_t): cint {.importc: "sysctlbyname", header: "<sys/sysctl.h>".}
 
 proc getHostNameStr*(): string =
+  let rh = getEnv("RHIZO_HOSTNAME", "").strip()
+  if rh.len > 0: return rh
   try:
     let h = getHostName()
     if h.len > 0: return h

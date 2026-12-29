@@ -736,3 +736,15 @@ suite "Rhizo Installer & Packaging Spec Verification Suite":
       expect ValueError:
         discard parseAffinitySpec(bad)
     setCurrentDir(initialWorkingDir)
+
+  test "getHostNameStr honors RHIZO_HOSTNAME override and falls back cleanly":
+    let saved = saveAndScrubRhizoEnv()
+    defer: restoreEnv(saved)
+
+    putEnv("RHIZO_HOSTNAME", "  custom-cluster-host  ")
+    check getHostNameStr() == "custom-cluster-host"
+
+    putEnv("RHIZO_HOSTNAME", "   ")
+    let fallbackHost = getHostNameStr()
+    check fallbackHost.len > 0
+    check fallbackHost != "custom-cluster-host"

@@ -60,6 +60,22 @@ local function parse_caps_set(csv)
     return set
 end
 
+local function is_json_array(t)
+    if type(t) ~= "table" then return false end
+    local count = 0
+    local max_idx = 0
+    for k, _ in pairs(t) do
+        if type(k) ~= "number" or k < 1 or math.floor(k) ~= k then
+            return false
+        end
+        count = count + 1
+        if k > max_idx then
+            max_idx = k
+        end
+    end
+    return count == max_idx and count == #t
+end
+
 local function matches_requires(req, w_os, w_arch, w_repo, w_caps)
     if type(req) ~= "table" then return true end
     for k, v in pairs(req) do
@@ -86,7 +102,7 @@ local function matches_requires(req, w_os, w_arch, w_repo, w_caps)
     end
     local req_caps = req["capabilities"]
     if req_caps ~= nil and req_caps ~= cjson.null then
-        if type(req_caps) ~= "table" then
+        if not is_json_array(req_caps) then
             return false
         end
         for _, c in ipairs(req_caps) do
@@ -144,6 +160,9 @@ for i = #aff_items, 1, -1 do
         if exp and exp > 0 and exp <= now_ts then
             if redis.call('LREM', affinity_key, -1, item) > 0 then
                 redis.call('LPUSH', dlq_key, item)
+                if item_dec["id"] and item_dec["id"] ~= cjson.null and tostring(item_dec["id"]) ~= "" then
+                    redis.call('HDEL', attempts_key, tostring(item_dec["id"]))
+                end
             end
         elseif matches_requires(item_dec["requires"], w_os, w_arch, w_repo, w_caps) then
             if redis.call('LREM', affinity_key, -1, item) > 0 then
