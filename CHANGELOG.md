@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.45] - 2026-12-29
+
 ### Added
 - **Cluster Capabilities & Affinity Routing (`src/capabilities.nim`, `scripts/register.lua`, `scripts/directory.lua`, `scripts/enqueue.lua`, `scripts/claim.lua`, `scripts/task.lua`, `src/rhizo.nim`)**:
   - Added cohesive `src/capabilities.nim` module with `detectOs`, `detectArch` (`RHIZO_OS` / `RHIZO_ARCH` overrides and canonical normalization), `resolveCapabilities` (`RHIZO_CAPABILITIES` + `--cap` flags, sorted unique lowercase), and strict `parseAffinitySpec` (`os`, `arch`, `repo_id`, repeatable `cap`; rejects malformed, empty, unknown, and conflicting keys).
