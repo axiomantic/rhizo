@@ -635,7 +635,7 @@ rhizo alias del lead</code></pre>
 <p>Consumes or inspects up to $N$ messages from an agent's inbox (FIFO oldest first). Defaults to draining (atomic pop). Pass  CODE<em>0  or  CODE</em>1  to inspect messages without consuming them.</p>
 <pre><code class="language-bash">rhizo inbox worker-alpha --limit 50
 rhizo inbox worker-alpha --limit 50 --peek</code></pre>
-<h3 id="rhizo-drain-count-agent---limit-n---format-jsonhookraw---hook"><a href="#rhizo-drain-count-agent---limit-n---format-jsonhookraw---hook" class="anchor-link"><code>rhizo drain [count] [agent] [--limit N] [--format json|hook|raw] [--hook]</code></a></h3>
+<h3 id="rhizo-drain-count-agent---agent-a--name-id---limit-n---format-jsonhookraw---hook"><a href="#rhizo-drain-count-agent---agent-a--name-id---limit-n---format-jsonhookraw---hook" class="anchor-link"><code>rhizo drain [count] [agent] [--agent|-a|--name &lt;id&gt;] [--limit N] [--format json|hook|raw] [--hook]</code></a></h3>
 <p>Non-blocking pop of up to $N$ messages from an agent's inbox.</p>
 <pre><code class="language-bash">rhizo drain 10 worker-alpha</code></pre>
 <h3 id="rhizo-check-inbox-agent"><a href="#rhizo-check-inbox-agent" class="anchor-link"><code>rhizo check-inbox [agent]</code></a></h3>
