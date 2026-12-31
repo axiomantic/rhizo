@@ -6371,33 +6371,47 @@ proc autoSowGardenTask*(taskId: string, title: string, tags: seq[string] = @[], 
     discard
 
 proc rewriteSeedTomlWoven*(content, nowIso: string): string =
-  var lines = content.split('\n')
-  if lines.len > 0 and lines[^1].len == 0:
+  let rawLines = content.split('\n')
+  var lines = newSeqOfCap[string](rawLines.len)
+  for rl in rawLines:
+    if rl.endsWith("\r"):
+      lines.add(rl[0 ..< rl.len - 1])
+    else:
+      lines.add(rl)
+  while lines.len > 0 and lines[^1].len == 0:
     lines.setLen(lines.len - 1)
+
   var newLines: seq[string] = @[]
   var replacedStatus = false
   var replacedUpdated = false
   var inTopLevel = true
   var inMultiline = '\0'
+  var skipMultilineValue = false
+  var bracketDepth = 0
   var firstTableIdx = -1
 
   for l in lines:
     let wasInMultiline = inMultiline != '\0'
+    let wasBracketDepth = bracketDepth
     let trimmed = l.strip()
-    if not wasInMultiline:
-      if trimmed.startsWith("["):
-        if firstTableIdx < 0:
-          firstTableIdx = newLines.len
-        inTopLevel = false
+    var replacedThisLine = false
+
+    if wasInMultiline:
+      if not skipMultilineValue:
         newLines.add(l)
-      elif inTopLevel and not replacedStatus and trimmed.startsWith("status") and trimmed.len > 6 and trimmed[6..^1].strip().startsWith("="):
-        newLines.add("status = \"WOVEN\"")
-        replacedStatus = true
-      elif inTopLevel and not replacedUpdated and trimmed.startsWith("updated_at") and trimmed.len > 10 and trimmed[10..^1].strip().startsWith("="):
-        newLines.add("updated_at = \"" & nowIso & "\"")
-        replacedUpdated = true
-      else:
-        newLines.add(l)
+    elif wasBracketDepth == 0 and trimmed.startsWith("["):
+      if firstTableIdx < 0:
+        firstTableIdx = newLines.len
+      inTopLevel = false
+      newLines.add(l)
+    elif wasBracketDepth == 0 and inTopLevel and not replacedStatus and trimmed.startsWith("status") and trimmed.len > 6 and trimmed[6..^1].strip().startsWith("="):
+      newLines.add("status = \"WOVEN\"")
+      replacedStatus = true
+      replacedThisLine = true
+    elif wasBracketDepth == 0 and inTopLevel and not replacedUpdated and trimmed.startsWith("updated_at") and trimmed.len > 10 and trimmed[10..^1].strip().startsWith("="):
+      newLines.add("updated_at = \"" & nowIso & "\"")
+      replacedUpdated = true
+      replacedThisLine = true
     else:
       newLines.add(l)
 
@@ -6417,6 +6431,13 @@ proc rewriteSeedTomlWoven*(content, nowIso: string): string =
       else:
         if ch == '#':
           break
+        elif ch == '[':
+          inc bracketDepth
+          inc i
+        elif ch == ']':
+          if bracketDepth > 0:
+            dec bracketDepth
+          inc i
         elif ch == '"' or ch == '\'':
           if i + 2 < l.len and l[i + 1] == ch and l[i + 2] == ch:
             inMultiline = ch
@@ -6435,6 +6456,11 @@ proc rewriteSeedTomlWoven*(content, nowIso: string): string =
         else:
           inc i
 
+    if replacedThisLine and inMultiline != '\0':
+      skipMultilineValue = true
+    elif skipMultilineValue and inMultiline == '\0':
+      skipMultilineValue = false
+
   var missing: seq[string] = @[]
   if not replacedStatus:
     missing.add("status = \"WOVEN\"")
@@ -6450,6 +6476,8 @@ proc rewriteSeedTomlWoven*(content, nowIso: string): string =
       for line in missing:
         newLines.add(line)
 
+  while newLines.len > 0 and newLines[^1].len == 0:
+    newLines.setLen(newLines.len - 1)
   return newLines.join("\n") & "\n"
 
 proc autoHarvestGardenTask*(taskId: string, projectDir: string = "") =

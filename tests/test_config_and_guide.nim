@@ -469,18 +469,36 @@ suite "Rhizo Guide Lifecycle Suite":
     check not dirExists(noGardenDir / ".garden")
     check not fileExists(noGardenDir / "ROADMAP.md")
 
-    # TOML basic-string escaping on sow (quotes, backslash, newline, tab, control byte \x07)
+    # TOML basic-string escaping on sow (all escaped control chars + quotes/backslash across title, season, tags)
     let escapedSeedId = "task-escape-1"
     autoSowGardenTask(
       escapedSeedId,
-      "Quote \"here\" \\ path\nline2\tend\x07",
-      @["a\"b", "c\\d\ne\tf\x07"],
+      "Quote \"here\" \\ path\nline2\r\t\b\f\x07\x7F",
+      @["a\"b", "c\\d\ne\rf\t\b\f\x07\x7F"],
+      season = "win\"ter\\\b\f\r\n\t\x7F",
       projectDir = projDir
     )
     let escapedContent = readFile(projDir / ".garden" / "seeds" / (escapedSeedId & ".toml"))
-    check escapedContent.contains("title = \"Quote \\\"here\\\" \\\\ path\\nline2\\tend\\u0007\"\n")
-    check escapedContent.contains("tags = [\"a\\\"b\", \"c\\\\d\\ne\\tf\\u0007\"]\n")
-    check '\x07' notin escapedContent
+    let eLines = escapedContent.split('\n')
+    require eLines.len == 10
+    check eLines[9] == ""
+    let eCreated = eLines[6]
+    let eUpdated = eLines[7]
+    check eCreated.startsWith("created_at = \"") and eCreated.endsWith("\"")
+    check eUpdated.startsWith("updated_at = \"") and eUpdated.endsWith("\"")
+    let expectedEscaped =
+      "id = \"" & escapedSeedId & "\"\n" &
+      "title = \"Quote \\\"here\\\" \\\\ path\\nline2\\r\\t\\b\\f\\u0007\\u007F\"\n" &
+      "season = \"win\\\"ter\\\\\\b\\f\\r\\n\\t\\u007F\"\n" &
+      "sunlight = \"medium\"\n" &
+      "tags = [\"a\\\"b\", \"c\\\\d\\ne\\rf\\t\\b\\f\\u0007\\u007F\"]\n" &
+      "status = \"DISPATCHED\"\n" &
+      eCreated & "\n" &
+      eUpdated & "\n" &
+      "framing_status = \"UNFRAMED\"\n"
+    check escapedContent == expectedEscaped
+    for ctrl in ['\x07', '\x08', '\x0C', '\r', '\t', '\x7F']:
+      check ctrl notin escapedContent
 
     # Multiline string and [table] safety on harvest (preserves framing & subtable verbatim)
     let mlSeedId = "task-multiline-1"
@@ -548,6 +566,7 @@ suite "Rhizo Guide Lifecycle Suite":
     check missingHarvested == missingExpected
 
     # Direct helper checks: same-line triple quotes, escaped quotes in """, and literal '''
+    let edgeNow = "2026-12-31T00:00:00Z"
     let edgeInput =
       "id = \"edge\"\n" &
       "inline = \"\"\"one line\"\"\"\n" &
@@ -565,8 +584,80 @@ suite "Rhizo Guide Lifecycle Suite":
       "status = \"LIT_KEEP\" \\\n" &
       "'''\n" &
       "status = \"WOVEN\"\n" &
-      "updated_at = \"2026-12-31T00:00:00Z\"\n"
-    check rewriteSeedTomlWoven(edgeInput, "2026-12-31T00:00:00Z") == edgeExpected
+      "updated_at = \"" & edgeNow & "\"\n"
+    check rewriteSeedTomlWoven(edgeInput, edgeNow) == edgeExpected
+
+    # Multiline status/updated_at replacement must drop continuation lines (valid TOML)
+    let mlValInput =
+      "id = \"ml-val\"\n" &
+      "status = \"\"\"\n" &
+      "DISPATCHED\n" &
+      "\"\"\"\n" &
+      "updated_at = '''\n" &
+      "2026-01-01T00:00:00Z\n" &
+      "'''\n"
+    let mlValExpected =
+      "id = \"ml-val\"\n" &
+      "status = \"WOVEN\"\n" &
+      "updated_at = \"" & edgeNow & "\"\n"
+    check rewriteSeedTomlWoven(mlValInput, edgeNow) == mlValExpected
+
+    # Nested multiline arrays must not be mistaken for [table] headers
+    let nestedArrInput =
+      "tags = [\n" &
+      "  [\"a\", \"b\"],\n" &
+      "  [\"c\", \"d\"],\n" &
+      "]\n" &
+      "status = \"DISPATCHED\"\n" &
+      "updated_at = \"2026-01-01T00:00:00Z\"\n"
+    let nestedArrExpected =
+      "tags = [\n" &
+      "  [\"a\", \"b\"],\n" &
+      "  [\"c\", \"d\"],\n" &
+      "]\n" &
+      "status = \"WOVEN\"\n" &
+      "updated_at = \"" & edgeNow & "\"\n"
+    check rewriteSeedTomlWoven(nestedArrInput, edgeNow) == nestedArrExpected
+
+    let nestedArrMissingInput =
+      "tags = [\n" &
+      "  [\"a\", \"b\"],\n" &
+      "]\n" &
+      "[extra]\n" &
+      "status = \"KEEP\"\n"
+    let nestedArrMissingExpected =
+      "tags = [\n" &
+      "  [\"a\", \"b\"],\n" &
+      "]\n" &
+      "status = \"WOVEN\"\n" &
+      "updated_at = \"" & edgeNow & "\"\n" &
+      "[extra]\n" &
+      "status = \"KEEP\"\n"
+    check rewriteSeedTomlWoven(nestedArrMissingInput, edgeNow) == nestedArrMissingExpected
+
+    # Prefix collisions, double trailing '\n\n', empty input, and CRLF normalization
+    let prefixInput =
+      "id = \"pfx\"\n" &
+      "status_extra = \"KEEP\"\n" &
+      "updated_at_ms = 123\n" &
+      "status = \"DISPATCHED\"\n" &
+      "updated_at = \"2026-01-01T00:00:00Z\"\n\n"
+    let prefixExpected =
+      "id = \"pfx\"\n" &
+      "status_extra = \"KEEP\"\n" &
+      "updated_at_ms = 123\n" &
+      "status = \"WOVEN\"\n" &
+      "updated_at = \"" & edgeNow & "\"\n"
+    check rewriteSeedTomlWoven(prefixInput, edgeNow) == prefixExpected
+
+    check rewriteSeedTomlWoven("", edgeNow) ==
+      "status = \"WOVEN\"\nupdated_at = \"" & edgeNow & "\"\n"
+
+    check rewriteSeedTomlWoven("id = \"a\"\r\nstatus = \"DISPATCHED\"\r\nupdated_at = \"2026-01-01T00:00:00Z\"\r\n", edgeNow) ==
+      "id = \"a\"\nstatus = \"WOVEN\"\nupdated_at = \"" & edgeNow & "\"\n"
+
+    check rewriteSeedTomlWoven("id = \"a\"\r\n\r\n", edgeNow) ==
+      "id = \"a\"\nstatus = \"WOVEN\"\nupdated_at = \"" & edgeNow & "\"\n"
 
 suite "Rhizo Atomic Name Reservation, Open, Reset & Nuke Suite":
 
