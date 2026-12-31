@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.46] - 2026-12-31
+
 ### Changed
 - **Auto-Sown Seed Framing Preservation & Guide `v2.2` (`src/rhizo.nim`, `src/guide.nim`, `skills/rhizo/SKILL.md`, `SKILL.md`, `tests/test_config_and_guide.nim`)**:
   - Updated `autoSowGardenTask` to emit `framing_status = "UNFRAMED"` after `updated_at` on newly auto-sown `.garden/seeds/<id>.toml` files while keeping `status`, `created_at`, and `updated_at` ordered before framing keys.
