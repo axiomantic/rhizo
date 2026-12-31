@@ -1,0 +1,11 @@
+id = "escape-toml-strings-in-autosowgardentask-and-add-table-multiline-safety-in-autoharvestgardentask-src-rhizo-nim"
+title = "Escape TOML strings in autoSowGardenTask and add table/multiline safety in autoHarvestGardenTask (src/rhizo.nim)"
+season = "spring"
+sunlight = "medium"
+tags = ["rhizo", "refactor", "debt"]
+status = "SOWN"
+created_at = "2026-12-31T02:59:08Z"
+updated_at = "2026-12-31T05:53:02Z"
+framing_status = "FRAMED"
+frame_authority = "AUTONOMOUS_DEFAULT"
+frame_packet = "# PROBLEM FRAME PACKET\n- Target: autoSowGardenTask and autoHarvestGardenTask in src/rhizo.nim\n- Invariant: TOML 1.0 basic-string escaping (including control bytes < 0x20 and 0x7F) on sow; table-header and multiline (\"\"\"/''') aware top-level-only status/updated_at updates on harvest with single trailing newline.\n- Break-It: Seed with quotes/control bytes in title, multiline frame_packet containing status=, and [extra] subtable containing status=."
