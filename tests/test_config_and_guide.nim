@@ -602,6 +602,19 @@ suite "Rhizo Guide Lifecycle Suite":
       "updated_at = \"" & edgeNow & "\"\n"
     check rewriteSeedTomlWoven(mlValInput, edgeNow) == mlValExpected
 
+    # Multiline array status replacement must also drop continuation lines
+    let mlArrStatusInput =
+      "id = \"ml-arr-status\"\n" &
+      "status = [\n" &
+      "  \"OPEN\",\n" &
+      "]\n" &
+      "updated_at = \"2026-01-01T00:00:00Z\"\n"
+    let mlArrStatusExpected =
+      "id = \"ml-arr-status\"\n" &
+      "status = \"WOVEN\"\n" &
+      "updated_at = \"" & edgeNow & "\"\n"
+    check rewriteSeedTomlWoven(mlArrStatusInput, edgeNow) == mlArrStatusExpected
+
     # Nested multiline arrays must not be mistaken for [table] headers
     let nestedArrInput =
       "tags = [\n" &
@@ -673,9 +686,21 @@ suite "Rhizo Guide Lifecycle Suite":
     check not isSafeGardenTaskId("a\\b")
     check not isSafeGardenTaskId("a..b")
     check not isSafeGardenTaskId("a\0b")
+    check not isSafeGardenTaskId("a\nb")
+    check not isSafeGardenTaskId("a\rb")
+    check not isSafeGardenTaskId("a\tb")
+    check not isSafeGardenTaskId("a\x01b")
+    check not isSafeGardenTaskId("a\x7fb")
+    check not isSafeGardenTaskId("C:escape")
+    check not isSafeGardenTaskId("foo:bar")
+    check not isSafeGardenTaskId(" task")
+    check not isSafeGardenTaskId("task ")
+    check not isSafeGardenTaskId("task.")
     check isSafeGardenTaskId("task-safe-1")
+    check isSafeGardenTaskId("task_sec_99")
+    check isSafeGardenTaskId("v1.2-fix")
 
-    for badId in ["../escape", "a/b", "a\\b", "", ".", "..", "a..b", "a\0b"]:
+    for badId in ["../escape", "a/b", "a\\b", "", ".", "..", "a..b", "a\0b", "a\nb", "C:escape", " task", "task ", "task."]:
       autoSowGardenTask(badId, "x", projectDir = projDir)
     check not fileExists(outsideEscape)
     check not fileExists(seedsDir / "a" / "b.toml")
@@ -688,8 +713,33 @@ suite "Rhizo Guide Lifecycle Suite":
 
     let outsideContent = "id = \"escape\"\nstatus = \"KEEP\"\nupdated_at = \"2026-01-01T00:00:00Z\"\n"
     writeFile(outsideEscape, outsideContent)
-    autoHarvestGardenTask("../escape", projectDir = projDir)
+    for badId in ["../escape", "a/b", "a\\b"]:
+      autoHarvestGardenTask(badId, projectDir = projDir)
     check readFile(outsideEscape) == outsideContent
+
+    # Symlink-escape negative controls: dangling symlink on sow, live symlink on harvest, symlinked seedsDir
+    when defined(posix):
+      let outsideNew = projDir / ".garden" / "dangling_target.toml"
+      let danglingLink = seedsDir / "dangling-sym.toml"
+      let liveLink = seedsDir / "live-sym.toml"
+      createSymlink(outsideNew, danglingLink)
+      createSymlink(outsideEscape, liveLink)
+      autoSowGardenTask("dangling-sym", "x", projectDir = projDir)
+      check not fileExists(outsideNew)
+      autoHarvestGardenTask("live-sym", projectDir = projDir)
+      check readFile(outsideEscape) == outsideContent
+
+      let symProjDir = tmpDir / "sym_proj"
+      let outsideSeeds = tmpDir / "outside_seeds"
+      createDir(symProjDir / ".garden")
+      createDir(outsideSeeds)
+      createSymlink(outsideSeeds, symProjDir / ".garden" / "seeds")
+      let outsideSeedsTarget = outsideSeeds / "sym-dir-task.toml"
+      autoSowGardenTask("sym-dir-task", "x", projectDir = symProjDir)
+      check not fileExists(outsideSeedsTarget)
+      writeFile(outsideSeedsTarget, outsideContent)
+      autoHarvestGardenTask("sym-dir-task", projectDir = symProjDir)
+      check readFile(outsideSeedsTarget) == outsideContent
 
 suite "Rhizo Atomic Name Reservation, Open, Reset & Nuke Suite":
 

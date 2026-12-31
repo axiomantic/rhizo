@@ -6347,12 +6347,36 @@ proc escapeTomlBasicString(s: string): string =
 proc isSafeGardenTaskId*(taskId: string): bool =
   if taskId.len == 0 or taskId == "." or taskId == "..":
     return false
+  if taskId.strip() != taskId or taskId.endsWith('.'):
+    return false
   for ch in taskId:
-    if ch == '/' or ch == '\\' or ch == '\0':
+    if ch == '/' or ch == '\\' or ch == '\0' or ch == ':' or ord(ch) < 0x20 or ord(ch) == 0x7F:
       return false
   if ".." in taskId:
     return false
   return true
+
+proc resolveSafeGardenSeedPath(gardenDir, taskId: string, createSeedsDir: bool = false): string =
+  if not isSafeGardenTaskId(taskId):
+    return ""
+  let canonGarden = canonicalizePath(gardenDir)
+  if canonGarden.len == 0:
+    return ""
+  let seedsDir = canonGarden / "seeds"
+  if symlinkExists(gardenDir / "seeds") or symlinkExists(seedsDir):
+    return ""
+  let canonSeedsDir = canonicalizePath(seedsDir)
+  if not canonSeedsDir.startsWith(canonGarden & DirSep):
+    return ""
+  let seedFile = canonSeedsDir / (taskId & ".toml")
+  if symlinkExists(seedFile):
+    return ""
+  let canonSeedFile = canonicalizePath(seedFile)
+  if not canonSeedFile.startsWith(canonSeedsDir & DirSep):
+    return ""
+  if createSeedsDir and not dirExists(canonSeedsDir):
+    createDir(canonSeedsDir)
+  return canonSeedFile
 
 proc autoSowGardenTask*(taskId: string, title: string, tags: seq[string] = @[], season: string = "current", projectDir: string = "") =
   try:
@@ -6362,11 +6386,9 @@ proc autoSowGardenTask*(taskId: string, title: string, tags: seq[string] = @[], 
     if gardenDir.len == 0:
       return
 
-    let seedsDir = gardenDir / "seeds"
-    let seedFile = (seedsDir / (taskId & ".toml")).normalizedPath
-    if not seedFile.startsWith(seedsDir.normalizedPath & DirSep):
+    let seedFile = resolveSafeGardenSeedPath(gardenDir, taskId, createSeedsDir = true)
+    if seedFile.len == 0:
       return
-    createDir(seedsDir)
     if not fileExists(seedFile):
       var content = "id = \"" & escapeTomlBasicString(taskId) & "\"\n"
       content &= "title = \"" & escapeTomlBasicString(if title.len > 0: title else: taskId) & "\"\n"
@@ -6410,7 +6432,7 @@ proc rewriteSeedTomlWoven*(content, nowIso: string): string =
     let trimmed = l.strip()
     var replacedThisLine = false
 
-    if wasInMultiline:
+    if wasInMultiline or (skipMultilineValue and wasBracketDepth > 0):
       if not skipMultilineValue:
         newLines.add(l)
     elif wasBracketDepth == 0 and trimmed.startsWith("["):
@@ -6470,9 +6492,9 @@ proc rewriteSeedTomlWoven*(content, nowIso: string): string =
         else:
           inc i
 
-    if replacedThisLine and inMultiline != '\0':
+    if replacedThisLine and (inMultiline != '\0' or bracketDepth > 0):
       skipMultilineValue = true
-    elif skipMultilineValue and inMultiline == '\0':
+    elif skipMultilineValue and inMultiline == '\0' and bracketDepth == 0:
       skipMultilineValue = false
 
   var missing: seq[string] = @[]
@@ -6502,14 +6524,10 @@ proc autoHarvestGardenTask*(taskId: string, projectDir: string = "") =
     if gardenDir.len == 0:
       return
 
-    let seedsDir = gardenDir / "seeds"
-    let normSeedsPrefix = seedsDir.normalizedPath & DirSep
     let candidates = [taskId, "seed-" & taskId]
     for c in candidates:
-      if not isSafeGardenTaskId(c):
-        continue
-      let seedFile = (seedsDir / (c & ".toml")).normalizedPath
-      if not seedFile.startsWith(normSeedsPrefix):
+      let seedFile = resolveSafeGardenSeedPath(gardenDir, c)
+      if seedFile.len == 0:
         continue
       if fileExists(seedFile):
         let nowIso = now().utc().format("yyyy-MM-dd'T'HH:mm:ss'Z'")
