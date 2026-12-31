@@ -5,7 +5,7 @@
 import tripwire
 import tripwire/plugins/osproc as nfos
 import ./plugins/redis_tripwire
-import std/[os, osproc, strutils, json, options, unittest]
+import std/[os, osproc, strutils, json, options, times, unittest]
 import config, capabilities, redis, guide, lexicon, rhizo
 import ./test_helpers
 
@@ -439,20 +439,27 @@ suite "Rhizo Guide Lifecycle Suite":
     autoHarvestGardenTask(framedSeedId, projectDir = projDir)
     let harvestedFramed = readFile(framedSeedPath)
     check harvestedFramed.endsWith("\n")
+    check not harvestedFramed.endsWith("\n\n")
     let hLines = harvestedFramed.splitLines()
-    check hLines.contains("status = \"WOVEN\"")
-    check not hLines.contains("status = \"DISPATCHED\"")
-    check hLines.contains("created_at = \"2026-01-01T00:00:00Z\"")
-    check not hLines.contains("updated_at = \"2026-01-02T00:00:00Z\"")
-    var refreshedUpdated = false
-    for hl in hLines:
-      if hl.startsWith("updated_at = \"") and hl != "updated_at = \"2026-01-02T00:00:00Z\"":
-        refreshedUpdated = true
-    check refreshedUpdated
-    check hLines.contains("framing_status = \"FRAMED\"")
-    check hLines.contains("frame_authority = \"operator\"")
-    check hLines.contains("frame_ref = \"docs/frame.md#section-1\"")
-    check hLines.contains(packetLine)
+    require hLines.len == 9
+    let updatedLine = hLines[4]
+    check updatedLine.startsWith("updated_at = \"")
+    check updatedLine.endsWith("\"")
+    let updatedTs = updatedLine["updated_at = \"".len .. ^2]
+    check updatedTs != "2026-01-02T00:00:00Z"
+    check updatedTs.len == 20
+    discard parse(updatedTs, "yyyy-MM-dd'T'HH:mm:ss'Z'", utc())
+    let expectedFramed =
+      "id = \"" & framedSeedId & "\"\n" &
+      "title = \"Framed Seed\"\n" &
+      "status = \"WOVEN\"\n" &
+      "created_at = \"2026-01-01T00:00:00Z\"\n" &
+      updatedLine & "\n" &
+      "framing_status = \"FRAMED\"\n" &
+      "frame_authority = \"operator\"\n" &
+      "frame_ref = \"docs/frame.md#section-1\"\n" &
+      packetLine & "\n"
+    check harvestedFramed == expectedFramed
 
     # Negative control: without .garden directory, no seeds or ROADMAP.md created
     autoSowGardenTask("task-noop", "No Garden", projectDir = noGardenDir)
