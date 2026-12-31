@@ -1,0 +1,11 @@
+id = "sync-rhizo-skill-md-205-docs-cli-reference-md-122-references-system-one-setup-md-and-drain-error-usage-line-at-src-rhizo-nim-9878"
+title = "Sync rhizo SKILL.md:205, docs/cli_reference.md:122, references/system_one_setup.md, and drain error usage line at src/rhizo.nim:9878"
+season = "spring"
+sunlight = "low"
+tags = ["rhizo", "docs", "debt"]
+status = "SOWN"
+created_at = "2026-12-31T06:05:10Z"
+updated_at = "2026-12-31T06:05:10Z"
+framing_status = "FRAMED"
+frame_authority = "AUTONOMOUS_DEFAULT"
+frame_packet = "# PROBLEM FRAME PACKET\n- Target: skills/rhizo/SKILL.md:205 (and root SKILL.md mirror), docs/cli_reference.md:122, references/system_one_setup.md, src/rhizo.nim:9878\n- Invariant: Keep root SKILL.md byte-identical to skills/rhizo/SKILL.md; scrub *_live_sec_* placeholders from references/system_one_setup.md; note multiline framing preservation; add [--agent|-a|--name <id>] to docs/cli_reference.md:122 and src/rhizo.nim:9878."

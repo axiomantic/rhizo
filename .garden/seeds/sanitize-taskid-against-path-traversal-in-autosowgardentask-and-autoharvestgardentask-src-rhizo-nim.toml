@@ -1,0 +1,11 @@
+id = "sanitize-taskid-against-path-traversal-in-autosowgardentask-and-autoharvestgardentask-src-rhizo-nim"
+title = "Sanitize taskId against path traversal in autoSowGardenTask and autoHarvestGardenTask (src/rhizo.nim)"
+season = "spring"
+sunlight = "medium"
+tags = ["rhizo", "security", "debt"]
+status = "SOWN"
+created_at = "2026-12-31T06:05:10Z"
+updated_at = "2026-12-31T06:05:10Z"
+framing_status = "FRAMED"
+frame_authority = "AUTONOMOUS_DEFAULT"
+frame_packet = "# PROBLEM FRAME PACKET\n- Target: autoSowGardenTask and autoHarvestGardenTask in src/rhizo.nim\n- Invariant: Reject or refuse taskId containing path separators (/, \\), '..', or resolving outside seedsDir so crafted task IDs cannot write or mutate arbitrary .toml files outside .garden/seeds/.\n- Break-It: Calling autoSowGardenTask('../escape', 'x') does not create any file outside .garden/seeds/."
