@@ -7,7 +7,7 @@
 import std/[os, strutils]
 
 const
-  GuideVersion* = "v2.1"
+  GuideVersion* = "v2.2"
   BeginMarker* = "<!-- BEGIN RHIZO GUIDE [" & GuideVersion & "] -->"
   EndMarker* = "<!-- END RHIZO GUIDE -->"
   MarkerPrefix* = "<!-- BEGIN RHIZO GUIDE"
@@ -60,7 +60,7 @@ Never Hijack Another Session's Listener: If `rhizo listen <agent>` fails with `L
 
 ### 3. Task Claiming, Fencing & Case-Insensitive Coordination
 <INVARIANT>
-Leases & Fencing Tokens: Negotiate leases when claiming tasks (`rhizo claim <queue> --lease <sec>` or `rhizo task claim <id> --lease <sec>`), acquire monotonic fencing tokens before modifying shared resources (`rhizo lock <resource> --fencing`), and `rhizo ack` only after verification. Agent names, tags (`@tag`), queues (`queue:<name>`), locks (`lock:<name>`), channels, and tasks are normalized case-insensitively. System 1 routing (`rhizo enqueue --route`) is strictly optional; all core primitives require zero ML models or route configs.
+Leases & Fencing Tokens: Negotiate leases when claiming tasks (`rhizo claim <queue> --lease <sec>` or `rhizo task claim <id> --lease <sec>`), acquire monotonic fencing tokens before modifying shared resources (`rhizo lock <resource> --fencing`), and `rhizo ack` only after verification. Agent names, tags (`@tag`), queues (`queue:<name>`), locks (`lock:<name>`), channels, and tasks are normalized case-insensitively. System 1 routing (`rhizo enqueue --route`) is strictly optional; all core primitives require zero ML models or route configs. When `.garden/` exists, `rhizo task create` auto-sows `.garden/seeds/<id>.toml` with `framing_status = "UNFRAMED"` (without mutating `ROADMAP.md`), and `rhizo task complete` flips `status = "WOVEN"` and refreshes `updated_at` while preserving existing framing keys (`framing_status`, `frame_authority`, `frame_ref`, `frame_packet`).
 </INVARIANT>
 
 ### 4. Delegation Precedence & Operator-Named Worker Mandate
@@ -77,7 +77,7 @@ Orchestrator Non-Implementation Invariant: When acting as Orchestrator (or when 
 
 ### 6. Worker Autonomous Execution & Wakeup Discipline
 <CRITICAL>
-Worker Autonomous Execution Invariant: Upon receiving a task or directive via `rhizo listen` or `rhizo drain`, act autonomously: inspect the payload, acknowledge or claim (`rhizo task claim <id>` or `rhizo reply --to <sender>`), execute the work, report completion, and re-arm the single-shot listener (`rhizo listen <worker>` or `rhizo reply ... --listen`).
+Worker Autonomous Execution Invariant: Upon receiving a task or directive via `rhizo listen` or `rhizo drain`, act autonomously: inspect the payload, acknowledge or claim (`rhizo task claim <id>` or `rhizo reply --to <sender>`), execute the work, report completion, auto-drain any queued follow-up work (`rhizo drain --agent <worker>`), and re-arm the single-shot listener (`rhizo listen <worker>` or `rhizo reply ... --listen`).
 </CRITICAL>
 
 ### 7. Human Operator Absolute Override & Listener "ARM NOW" Invariant

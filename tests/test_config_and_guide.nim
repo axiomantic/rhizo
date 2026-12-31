@@ -285,7 +285,7 @@ suite "Rhizo Guide Lifecycle Suite":
     defer: removeDir(tmpDir)
     let target = tmpDir / "AGENTS.md"
 
-    check GuideVersion == "v2.1"
+    check GuideVersion == "v2.2"
 
     # Check missing
     let rChk1 = runRhizoInProcess(["guide", "check", target])
@@ -297,7 +297,7 @@ suite "Rhizo Guide Lifecycle Suite":
     check rInst.code == 0
     check rInst.outStr.contains("Created")
     let c1 = readFile(target)
-    check c1.contains("<!-- BEGIN RHIZO GUIDE [v2.1] -->")
+    check c1.contains("<!-- BEGIN RHIZO GUIDE [v2.2] -->")
     check c1.contains("<!-- END RHIZO GUIDE -->")
     check c1.contains("Rhizo Multi-Agent Coordination Guide")
     check c1.contains("skills/rhizo/SKILL.md")
@@ -312,6 +312,9 @@ suite "Rhizo Guide Lifecycle Suite":
     check c1.contains("rhizo close")
     check c1.contains("standing top-level windows / `tmux` sessions, NEVER to recycling completed task subagents")
     check c1.contains("Worker Autonomous Execution & Wakeup Discipline")
+    check c1.contains("framing_status = \"UNFRAMED\"")
+    check c1.contains("frame_packet")
+    check c1.contains("auto-drain")
     check c1.contains("Human Operator Absolute Override")
     # Layer-scoped negative controls: no Vine/Garden duplication
     check not c1.contains("Three-Key Gate")
@@ -341,7 +344,7 @@ suite "Rhizo Guide Lifecycle Suite":
     check c2.contains("Keep this text intact!")
     check c2.contains("Keep this footer intact too!")
     check not c2.contains("Old outdated guide body")
-    check c2.contains("<!-- BEGIN RHIZO GUIDE [v2.1] -->")
+    check c2.contains("<!-- BEGIN RHIZO GUIDE [v2.2] -->")
 
     # Uninstall preserves custom notes
     let rUninst = runRhizoInProcess(["guide", "uninstall", target])
@@ -398,6 +401,11 @@ suite "Rhizo Guide Lifecycle Suite":
     check seed1.contains("id = \"task-sow-1\"")
     check seed1.contains("title = \"Decouple Roadmap\"")
     check seed1.contains("status = \"DISPATCHED\"")
+    check seed1.contains("framing_status = \"UNFRAMED\"")
+    check seed1.find("status = \"DISPATCHED\"") < seed1.find("created_at = ")
+    check seed1.find("created_at = ") < seed1.find("updated_at = ")
+    check seed1.find("updated_at = ") < seed1.find("framing_status = \"UNFRAMED\"")
+    check seed1.endsWith("\n")
     check not fileExists(sentinelRoadmap)
 
     # Existing ROADMAP.md stays byte-for-byte untouched across sow & harvest
@@ -406,8 +414,45 @@ suite "Rhizo Guide Lifecycle Suite":
     autoSowGardenTask("task-sow-2", "Second Seed", projectDir = projDir)
     autoHarvestGardenTask("task-sow-1", projectDir = projDir)
     check fileExists(projDir / ".garden" / "seeds" / "task-sow-2.toml")
-    check readFile(seed1Path).contains("status = \"WOVEN\"")
+    let harvested1 = readFile(seed1Path)
+    check harvested1.contains("status = \"WOVEN\"")
+    check harvested1.contains("framing_status = \"UNFRAMED\"")
+    check harvested1.endsWith("\n")
     check readFile(sentinelRoadmap) == originalRoadmap
+
+    # Negative control: harvest flips status and refreshes updated_at while preserving
+    # framing keys and single-line escaped frame_packet containing status/updated_at substrings
+    let framedSeedId = "task-framed-1"
+    let framedSeedPath = projDir / ".garden" / "seeds" / (framedSeedId & ".toml")
+    let packetLine = "frame_packet = \"summary\\nstatus = \\\"FAKE\\\"\\nupdated_at = \\\"1999-01-01T00:00:00Z\\\"\""
+    let framedContent =
+      "id = \"" & framedSeedId & "\"\n" &
+      "title = \"Framed Seed\"\n" &
+      "status = \"DISPATCHED\"\n" &
+      "created_at = \"2026-01-01T00:00:00Z\"\n" &
+      "updated_at = \"2026-01-02T00:00:00Z\"\n" &
+      "framing_status = \"FRAMED\"\n" &
+      "frame_authority = \"operator\"\n" &
+      "frame_ref = \"docs/frame.md#section-1\"\n" &
+      packetLine & "\n"
+    writeFile(framedSeedPath, framedContent)
+    autoHarvestGardenTask(framedSeedId, projectDir = projDir)
+    let harvestedFramed = readFile(framedSeedPath)
+    check harvestedFramed.endsWith("\n")
+    let hLines = harvestedFramed.splitLines()
+    check hLines.contains("status = \"WOVEN\"")
+    check not hLines.contains("status = \"DISPATCHED\"")
+    check hLines.contains("created_at = \"2026-01-01T00:00:00Z\"")
+    check not hLines.contains("updated_at = \"2026-01-02T00:00:00Z\"")
+    var refreshedUpdated = false
+    for hl in hLines:
+      if hl.startsWith("updated_at = \"") and hl != "updated_at = \"2026-01-02T00:00:00Z\"":
+        refreshedUpdated = true
+    check refreshedUpdated
+    check hLines.contains("framing_status = \"FRAMED\"")
+    check hLines.contains("frame_authority = \"operator\"")
+    check hLines.contains("frame_ref = \"docs/frame.md#section-1\"")
+    check hLines.contains(packetLine)
 
     # Negative control: without .garden directory, no seeds or ROADMAP.md created
     autoSowGardenTask("task-noop", "No Garden", projectDir = noGardenDir)

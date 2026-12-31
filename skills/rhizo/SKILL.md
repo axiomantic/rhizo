@@ -124,7 +124,7 @@ Upon message delivery, the worker MUST IMMEDIATELY:
 2. Acknowledge or claim the task ('rhizo task claim <id>' or 'rhizo reply --to <sender> --subject "Task Claimed"').
 3. Provision or enter the assigned Vine strand ('vine new <task_id>' or cd into existing strand) and execute the requested work.
 4. Verify changes against the Three-Key Gate ('vine submit') before reporting completion. Remember: THE WORKER IS NOT THE AUDITOR; an independent adversarial auditor must review and ratify Key 3 ('vine audit approve').
-5. Re-arm the single-shot listener ('rhizo listen <worker>') or send completion with '--listen' ('rhizo reply ... --listen') before completing the turn.
+5. Auto-drain any queued follow-up work (`rhizo drain --agent <worker>`) and handle delivered directives immediately, then re-arm the single-shot listener ('rhizo listen <worker>') or send completion with '--listen' ('rhizo reply ... --listen') before completing the turn.
 </CRITICAL>
 
 <CRITICAL>
@@ -200,6 +200,9 @@ Codex / ChatGPT Limitation & Wakeup Protocol:
 | **Queues & Locks** | `rhizo enqueue <q>`, `rhizo claim <q> --lease <s>`, `rhizo ack <q> <id>`, `rhizo lock <k> --fencing`, `rhizo unlock <k>` |
 | **Tasks & Governance** | `rhizo task create\|claim\|progress\|complete`, `rhizo decision propose\|approve\|reject\|verify`, `rhizo remind add\|list\|ack` |
 | **Health & Wakeup** | `rhizo probe <id>`, `rhizo watchdog check`, `rhizo poke <id>`, `rhizo router`, `rhizo pulse add\|tick`, `rhizo sweep` |
+
+> [!NOTE]
+> **Garden Seed Framing Preservation**: When `.garden/` exists, `rhizo task create` auto-sows `.garden/seeds/<id>.toml` with `framing_status = "UNFRAMED"` (without mutating `ROADMAP.md`), and `rhizo task complete` flips `status = "WOVEN"` and refreshes `updated_at` while preserving existing framing keys (`framing_status`, `frame_authority`, `frame_ref`, and single-line escaped `frame_packet`) byte-for-byte.
 
 - **Capability Tiers, `RHIZO_WAKE` & Full 48-Command Causal Reference**: [references/cli_and_wakeup.md](references/cli_and_wakeup.md)
 - **Unified Work Item State Machine (WISM) & DAG Cascading**: [references/wism_state_machine.md](references/wism_state_machine.md)

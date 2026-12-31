@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Auto-Sown Seed Framing Preservation & Guide `v2.2` (`src/rhizo.nim`, `src/guide.nim`, `skills/rhizo/SKILL.md`, `SKILL.md`, `tests/test_config_and_guide.nim`)**:
+  - Updated `autoSowGardenTask` to emit `framing_status = "UNFRAMED"` after `updated_at` on newly auto-sown `.garden/seeds/<id>.toml` files while keeping `status`, `created_at`, and `updated_at` ordered before framing keys.
+  - Updated `autoHarvestGardenTask` to preserve trailing newlines when flipping `status = "WOVEN"` and refreshing `updated_at`, while preserving `framing_status`, `frame_authority`, `frame_ref`, and single-line escaped `frame_packet` lines byte-for-byte (verified with negative-control test coverage).
+  - Bumped `GuideVersion` from `v2.1` to `v2.2` and synced `skills/rhizo/SKILL.md` (and root `SKILL.md`) for auto-sown `UNFRAMED` seeds, harvest framing preservation, and auto-drain follow-up work.
+
 ## [0.2.45] - 2026-12-29
 
 ### Added

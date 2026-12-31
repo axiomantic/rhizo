@@ -6348,6 +6348,7 @@ proc autoSowGardenTask*(taskId: string, title: string, tags: seq[string] = @[], 
       let nowIso = now().utc().format("yyyy-MM-dd'T'HH:mm:ss'Z'")
       content &= "created_at = \"" & nowIso & "\"\n"
       content &= "updated_at = \"" & nowIso & "\"\n"
+      content &= "framing_status = \"UNFRAMED\"\n"
       writeFile(seedFile, content)
   except CatchableError:
     discard
@@ -6363,7 +6364,9 @@ proc autoHarvestGardenTask*(taskId: string, projectDir: string = "") =
     for c in candidates:
       let seedFile = seedsDir / (c & ".toml")
       if fileExists(seedFile):
-        var lines = readFile(seedFile).splitLines()
+        let raw = readFile(seedFile)
+        let hadTrailingNewline = raw.endsWith("\n")
+        var lines = raw.splitLines()
         var newLines: seq[string] = @[]
         let nowIso = now().utc().format("yyyy-MM-dd'T'HH:mm:ss'Z'")
         var replacedStatus = false
@@ -6382,7 +6385,10 @@ proc autoHarvestGardenTask*(taskId: string, projectDir: string = "") =
           newLines.add("status = \"WOVEN\"")
         if not replacedUpdated:
           newLines.add("updated_at = \"" & nowIso & "\"")
-        writeFile(seedFile, newLines.join("\n"))
+        var outContent = newLines.join("\n")
+        if hadTrailingNewline:
+          outContent.add("\n")
+        writeFile(seedFile, outContent)
         break
   except CatchableError:
     discard
