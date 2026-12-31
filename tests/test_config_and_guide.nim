@@ -469,6 +469,105 @@ suite "Rhizo Guide Lifecycle Suite":
     check not dirExists(noGardenDir / ".garden")
     check not fileExists(noGardenDir / "ROADMAP.md")
 
+    # TOML basic-string escaping on sow (quotes, backslash, newline, tab, control byte \x07)
+    let escapedSeedId = "task-escape-1"
+    autoSowGardenTask(
+      escapedSeedId,
+      "Quote \"here\" \\ path\nline2\tend\x07",
+      @["a\"b", "c\\d\ne\tf\x07"],
+      projectDir = projDir
+    )
+    let escapedContent = readFile(projDir / ".garden" / "seeds" / (escapedSeedId & ".toml"))
+    check escapedContent.contains("title = \"Quote \\\"here\\\" \\\\ path\\nline2\\tend\\u0007\"\n")
+    check escapedContent.contains("tags = [\"a\\\"b\", \"c\\\\d\\ne\\tf\\u0007\"]\n")
+    check '\x07' notin escapedContent
+
+    # Multiline string and [table] safety on harvest (preserves framing & subtable verbatim)
+    let mlSeedId = "task-multiline-1"
+    let mlSeedPath = projDir / ".garden" / "seeds" / (mlSeedId & ".toml")
+    let mlInput =
+      "id = \"" & mlSeedId & "\"\n" &
+      "status = \"DISPATCHED\"\n" &
+      "updated_at = \"2026-01-01T00:00:00Z\"\n" &
+      "framing_status = \"FRAMED\"\n" &
+      "frame_packet = \"\"\"\n" &
+      "status = \"KEEP\"\n" &
+      "updated_at = \"KEEP\"\n" &
+      "\"\"\"\n" &
+      "[extra]\n" &
+      "status = \"SUBTABLE\"\n" &
+      "updated_at = \"SUBTABLE\""
+    writeFile(mlSeedPath, mlInput)
+    autoHarvestGardenTask(mlSeedId, projectDir = projDir)
+    let mlHarvested = readFile(mlSeedPath)
+    let mlLines = mlHarvested.split('\n')
+    require mlLines.len == 12
+    check mlLines[11] == ""
+    let mlUpdated = mlLines[2]
+    check mlUpdated.startsWith("updated_at = \"") and mlUpdated.endsWith("\"")
+    check mlUpdated != "updated_at = \"2026-01-01T00:00:00Z\""
+    let mlExpected =
+      "id = \"" & mlSeedId & "\"\n" &
+      "status = \"WOVEN\"\n" &
+      mlUpdated & "\n" &
+      "framing_status = \"FRAMED\"\n" &
+      "frame_packet = \"\"\"\n" &
+      "status = \"KEEP\"\n" &
+      "updated_at = \"KEEP\"\n" &
+      "\"\"\"\n" &
+      "[extra]\n" &
+      "status = \"SUBTABLE\"\n" &
+      "updated_at = \"SUBTABLE\"\n"
+    check mlHarvested == mlExpected
+
+    # Missing top-level status/updated_at inserted BEFORE [extra] table with single trailing '\n'
+    let missingSeedId = "task-missing-top-1"
+    let missingSeedPath = projDir / ".garden" / "seeds" / (missingSeedId & ".toml")
+    let missingInput =
+      "id = \"" & missingSeedId & "\"\n" &
+      "framing_status = \"UNFRAMED\"\n" &
+      "[extra]\n" &
+      "status = \"SUBTABLE\"\n" &
+      "updated_at = \"SUBTABLE\"\n"
+    writeFile(missingSeedPath, missingInput)
+    autoHarvestGardenTask(missingSeedId, projectDir = projDir)
+    let missingHarvested = readFile(missingSeedPath)
+    let missingLines = missingHarvested.split('\n')
+    require missingLines.len == 8
+    check missingLines[7] == ""
+    let missingUpdated = missingLines[3]
+    check missingUpdated.startsWith("updated_at = \"") and missingUpdated.endsWith("\"")
+    let missingExpected =
+      "id = \"" & missingSeedId & "\"\n" &
+      "framing_status = \"UNFRAMED\"\n" &
+      "status = \"WOVEN\"\n" &
+      missingUpdated & "\n" &
+      "[extra]\n" &
+      "status = \"SUBTABLE\"\n" &
+      "updated_at = \"SUBTABLE\"\n"
+    check missingHarvested == missingExpected
+
+    # Direct helper checks: same-line triple quotes, escaped quotes in """, and literal '''
+    let edgeInput =
+      "id = \"edge\"\n" &
+      "inline = \"\"\"one line\"\"\"\n" &
+      "escaped = \"\"\"has \\\"\"\" inside\"\"\"\n" &
+      "literal = '''\n" &
+      "status = \"LIT_KEEP\" \\\n" &
+      "'''\n" &
+      "status = \"DISPATCHED\"\n" &
+      "updated_at = \"2026-01-01T00:00:00Z\""
+    let edgeExpected =
+      "id = \"edge\"\n" &
+      "inline = \"\"\"one line\"\"\"\n" &
+      "escaped = \"\"\"has \\\"\"\" inside\"\"\"\n" &
+      "literal = '''\n" &
+      "status = \"LIT_KEEP\" \\\n" &
+      "'''\n" &
+      "status = \"WOVEN\"\n" &
+      "updated_at = \"2026-12-31T00:00:00Z\"\n"
+    check rewriteSeedTomlWoven(edgeInput, "2026-12-31T00:00:00Z") == edgeExpected
+
 suite "Rhizo Atomic Name Reservation, Open, Reset & Nuke Suite":
 
   setup:

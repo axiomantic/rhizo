@@ -113,7 +113,7 @@ Create `.env.local` in your workspace root (automatically git-ignored):
 ```bash
 # .env.local
 RHIZO_SERVICE_URL="https://api.typesafe.ai"
-LAYA_API_KEY="laya_live_sec_abcdef123456"
+LAYA_API_KEY="your_laya_api_key"
 RHIZO_MODEL="jev-1"
 ```
 
@@ -122,7 +122,7 @@ Or configure via `rhizo-routes.local.yaml`:
 # rhizo-routes.local.yaml (uncommitted local override)
 service:
   url: "https://api.typesafe.ai"
-  api_key: "jev_live_sec_abcdef123456"
+  api_key: "your_jev_api_key"
   model: "jev-1"
 ```
 

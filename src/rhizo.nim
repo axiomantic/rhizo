@@ -6327,6 +6327,23 @@ proc findGardenDir(projectDir: string): string =
     cur = parent
   return ""
 
+proc escapeTomlBasicString(s: string): string =
+  result = newStringOfCap(s.len)
+  for ch in s:
+    case ch
+    of '\\': result.add("\\\\")
+    of '"': result.add("\\\"")
+    of '\x08': result.add("\\b")
+    of '\x0C': result.add("\\f")
+    of '\n': result.add("\\n")
+    of '\r': result.add("\\r")
+    of '\t': result.add("\\t")
+    else:
+      if ord(ch) < 0x20 or ord(ch) == 0x7F:
+        result.add("\\u" & toHex(ord(ch), 4))
+      else:
+        result.add(ch)
+
 proc autoSowGardenTask*(taskId: string, title: string, tags: seq[string] = @[], season: string = "current", projectDir: string = "") =
   try:
     let gardenDir = findGardenDir(projectDir)
@@ -6337,12 +6354,12 @@ proc autoSowGardenTask*(taskId: string, title: string, tags: seq[string] = @[], 
     createDir(seedsDir)
     let seedFile = seedsDir / (taskId & ".toml")
     if not fileExists(seedFile):
-      var content = "id = \"" & taskId & "\"\n"
-      content &= "title = \"" & (if title.len > 0: title else: taskId) & "\"\n"
-      content &= "season = \"" & season & "\"\n"
+      var content = "id = \"" & escapeTomlBasicString(taskId) & "\"\n"
+      content &= "title = \"" & escapeTomlBasicString(if title.len > 0: title else: taskId) & "\"\n"
+      content &= "season = \"" & escapeTomlBasicString(season) & "\"\n"
       content &= "sunlight = \"medium\"\n"
       var tagStrs: seq[string] = @[]
-      for t in tags: tagStrs.add("\"" & t & "\"")
+      for t in tags: tagStrs.add("\"" & escapeTomlBasicString(t) & "\"")
       content &= "tags = [" & tagStrs.join(", ") & "]\n"
       content &= "status = \"DISPATCHED\"\n"
       let nowIso = now().utc().format("yyyy-MM-dd'T'HH:mm:ss'Z'")
@@ -6352,6 +6369,88 @@ proc autoSowGardenTask*(taskId: string, title: string, tags: seq[string] = @[], 
       writeFile(seedFile, content)
   except CatchableError:
     discard
+
+proc rewriteSeedTomlWoven*(content, nowIso: string): string =
+  var lines = content.split('\n')
+  if lines.len > 0 and lines[^1].len == 0:
+    lines.setLen(lines.len - 1)
+  var newLines: seq[string] = @[]
+  var replacedStatus = false
+  var replacedUpdated = false
+  var inTopLevel = true
+  var inMultiline = '\0'
+  var firstTableIdx = -1
+
+  for l in lines:
+    let wasInMultiline = inMultiline != '\0'
+    let trimmed = l.strip()
+    if not wasInMultiline:
+      if trimmed.startsWith("["):
+        if firstTableIdx < 0:
+          firstTableIdx = newLines.len
+        inTopLevel = false
+        newLines.add(l)
+      elif inTopLevel and not replacedStatus and trimmed.startsWith("status") and trimmed.len > 6 and trimmed[6..^1].strip().startsWith("="):
+        newLines.add("status = \"WOVEN\"")
+        replacedStatus = true
+      elif inTopLevel and not replacedUpdated and trimmed.startsWith("updated_at") and trimmed.len > 10 and trimmed[10..^1].strip().startsWith("="):
+        newLines.add("updated_at = \"" & nowIso & "\"")
+        replacedUpdated = true
+      else:
+        newLines.add(l)
+    else:
+      newLines.add(l)
+
+    var i = 0
+    while i < l.len:
+      let ch = l[i]
+      if inMultiline != '\0':
+        if inMultiline == '"' and ch == '\\':
+          i += 2
+          continue
+        if i + 2 < l.len and ch == inMultiline and l[i + 1] == inMultiline and l[i + 2] == inMultiline:
+          while i < l.len and l[i] == inMultiline:
+            inc i
+          inMultiline = '\0'
+          continue
+        inc i
+      else:
+        if ch == '#':
+          break
+        elif ch == '"' or ch == '\'':
+          if i + 2 < l.len and l[i + 1] == ch and l[i + 2] == ch:
+            inMultiline = ch
+            i += 3
+            continue
+          let q = ch
+          inc i
+          while i < l.len:
+            if q == '"' and l[i] == '\\':
+              i += 2
+              continue
+            if l[i] == q:
+              inc i
+              break
+            inc i
+        else:
+          inc i
+
+  var missing: seq[string] = @[]
+  if not replacedStatus:
+    missing.add("status = \"WOVEN\"")
+  if not replacedUpdated:
+    missing.add("updated_at = \"" & nowIso & "\"")
+  if missing.len > 0:
+    if firstTableIdx >= 0:
+      for idx, line in missing:
+        newLines.insert(line, firstTableIdx + idx)
+    else:
+      while newLines.len > 0 and newLines[^1].len == 0:
+        newLines.setLen(newLines.len - 1)
+      for line in missing:
+        newLines.add(line)
+
+  return newLines.join("\n") & "\n"
 
 proc autoHarvestGardenTask*(taskId: string, projectDir: string = "") =
   try:
@@ -6364,26 +6463,8 @@ proc autoHarvestGardenTask*(taskId: string, projectDir: string = "") =
     for c in candidates:
       let seedFile = seedsDir / (c & ".toml")
       if fileExists(seedFile):
-        var lines = readFile(seedFile).splitLines()
-        var newLines: seq[string] = @[]
         let nowIso = now().utc().format("yyyy-MM-dd'T'HH:mm:ss'Z'")
-        var replacedStatus = false
-        var replacedUpdated = false
-        for l in lines:
-          let trimmed = l.strip()
-          if not replacedStatus and trimmed.startsWith("status") and trimmed.len > 6 and trimmed[6..^1].strip().startsWith("="):
-            newLines.add("status = \"WOVEN\"")
-            replacedStatus = true
-          elif not replacedUpdated and trimmed.startsWith("updated_at") and trimmed.len > 10 and trimmed[10..^1].strip().startsWith("="):
-            newLines.add("updated_at = \"" & nowIso & "\"")
-            replacedUpdated = true
-          else:
-            newLines.add(l)
-        if not replacedStatus:
-          newLines.add("status = \"WOVEN\"")
-        if not replacedUpdated:
-          newLines.add("updated_at = \"" & nowIso & "\"")
-        writeFile(seedFile, newLines.join("\n"))
+        writeFile(seedFile, rewriteSeedTomlWoven(readFile(seedFile), nowIso))
         break
   except CatchableError:
     discard
@@ -8659,7 +8740,7 @@ proc printSubcommandHelp*(subcmd: string, args: seq[string] = @[]): bool =
     return true
 
   of "drain":
-    echo "Usage: rhizo drain [count] [name] [--limit N] [--format json|hook|raw] [--hook]"
+    echo "Usage: rhizo drain [count] [name] [--agent|-a|--name <id>] [--limit N] [--format json|hook|raw] [--hook]"
     return true
 
   of "ping":
@@ -8887,7 +8968,7 @@ proc printHelp*() =
   echo "  rhizo reassign <worker> --project <project> --role <role> [--tags <tags>] [--queue <queue>]"
   echo "  rhizo check-inbox [name]"
   echo "  rhizo inbox [name] [count] [--limit N] [--peek|--no-drain] [--drain] [--json|--hook|--raw]"
-  echo "  rhizo drain [count] [name] [--limit N] [--format json|hook|raw] [--hook]"
+  echo "  rhizo drain [count] [name] [--agent|-a|--name <id>] [--limit N] [--format json|hook|raw] [--hook]"
   echo "  rhizo ping [--json]"
   echo "  rhizo close [name]"
   echo "  rhizo reset [project] [--all/-a] [--json]"
@@ -9791,7 +9872,7 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
                 explicitName = a.toLowerAscii
               else:
                 stderr.writeLine("Error: Invalid count '" & a & "' for drain command. Expected an integer.")
-                stderr.writeLine("Usage: rhizo drain [count] [name]")
+                stderr.writeLine("Usage: rhizo drain [count] [name] [--agent|-a|--name <id>]")
                 quit(1)
         elif positionalIdx == 2:
           if explicitName.len == 0:

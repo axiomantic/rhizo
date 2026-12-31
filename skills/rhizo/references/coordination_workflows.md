@@ -116,7 +116,7 @@ rhizo task create task-auth-01 \
   --spec "Rotate tokens every 15 minutes; store revoked tokens in Redis"
 ```
 - Valid flags: `--title <t>`, `--deliverable <files>` (singular; `--deliverables` is invalid and exits 2 with `Error: Unknown flag '--deliverables' for 'rhizo task create'`), `--spec <spec|@file>` (not `--description`), `--depends-on <ids>`, `--target <worker|queue>` (aliases `--assignee`, `--worker`), and `--fencing-keys <keys>`.
-- If a `.garden/` directory is present in the project tree, `rhizo task create` automatically sows `.garden/seeds/<id>.toml` without auto-mutating canonical `ROADMAP.md` (run `rhizo roadmap` or `garden roadmap --sync` explicitly if you want to regenerate `ROADMAP.md`).
+- If a `.garden/` directory is present in the project tree, `rhizo task create` automatically sows `.garden/seeds/<id>.toml` with `framing_status = "UNFRAMED"` without auto-mutating canonical `ROADMAP.md` (run `rhizo roadmap` or `garden roadmap --sync` explicitly if you want to regenerate `ROADMAP.md`).
 
 2. **Claim Task & Automatic Vine Strand Virtualization**:
 ```bash
@@ -135,6 +135,7 @@ rhizo task progress task-auth-01 --message "Implemented token refresh logic; run
 # Requires passing 'vine gate' verification token before allowing completion:
 rhizo task complete task-auth-01 --gate-token "GATE_PASSED_v0.1"
 ```
+- If `.garden/seeds/<id>.toml` exists, `rhizo task complete` flips top-level `status = "WOVEN"` and refreshes `updated_at` while preserving framing keys (`framing_status`, `frame_authority`, `frame_ref`, `frame_packet`) byte-for-byte.
 
 ### I. Cryptographic Operator Decisions & Rulings (`rhizo decision`)
 Replace conversational prose spoofing with an immutable, verifiable decision ledger:
