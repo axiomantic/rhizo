@@ -117,7 +117,7 @@ const
   strandLua*     = staticRead("../scripts/strand.lua")
   EmbeddedOpencodeEar* = staticRead("../skills/rhizo/opencode-ear.js")
   EmbeddedPiEar*       = staticRead("../skills/rhizo/pi-ear.ts")
-  RhizoVersion*  = "0.2.46"
+  RhizoVersion*  = "0.2.47"
 
 # Cryptographic Helpers
 proc computeSha1*(text: string): string =

@@ -7,9 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.47] - 2026-12-31
+
 ### Fixed
-- fix(rhizo): escape TOML strings on auto-sow, make harvest table/multiline-safe, add --agent/-a/--name to drain usage, sync skill reference notes, and scrub placeholder secret strings
-- fix(rhizo): add isSafeGardenTaskId path-traversal guard, sync drain usage and SKILL.md framing notes, and scrub placeholder secret strings
+- Escape TOML strings on auto-sow, harden `autoHarvestGardenTask` (table/multiline-safe, symlink-escape blocked) and `isSafeGardenTaskId` path-traversal checks, add `[--agent|-a|--name <id>]` to `rhizo drain` usage strings and docs (`README.md`, `docs/cli_reference.md`), sync `SKILL.md` framing/reference notes, and scrub placeholder secret strings in `skills/rhizo/references/system_one_setup.md` and `references/system_one_setup.md`.
 
 ## [0.2.46] - 2026-12-31
 
