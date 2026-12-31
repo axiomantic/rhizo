@@ -659,6 +659,38 @@ suite "Rhizo Guide Lifecycle Suite":
     check rewriteSeedTomlWoven("id = \"a\"\r\n\r\n", edgeNow) ==
       "id = \"a\"\nstatus = \"WOVEN\"\nupdated_at = \"" & edgeNow & "\"\n"
 
+    # Negative controls: path traversal / unsafe task IDs must not write inside or outside .garden/seeds/
+    let seedsDir = projDir / ".garden" / "seeds"
+    let outsideEscape = projDir / ".garden" / "escape.toml"
+    var seedFilesBefore: seq[string] = @[]
+    for _, path in walkDir(seedsDir):
+      seedFilesBefore.add(path)
+    check not isSafeGardenTaskId("")
+    check not isSafeGardenTaskId(".")
+    check not isSafeGardenTaskId("..")
+    check not isSafeGardenTaskId("../escape")
+    check not isSafeGardenTaskId("a/b")
+    check not isSafeGardenTaskId("a\\b")
+    check not isSafeGardenTaskId("a..b")
+    check not isSafeGardenTaskId("a\0b")
+    check isSafeGardenTaskId("task-safe-1")
+
+    for badId in ["../escape", "a/b", "a\\b", "", ".", "..", "a..b", "a\0b"]:
+      autoSowGardenTask(badId, "x", projectDir = projDir)
+    check not fileExists(outsideEscape)
+    check not fileExists(seedsDir / "a" / "b.toml")
+    var seedFilesAfter: seq[string] = @[]
+    for _, path in walkDir(seedsDir):
+      seedFilesAfter.add(path)
+    check seedFilesAfter.len == seedFilesBefore.len
+    for p in seedFilesAfter:
+      check p in seedFilesBefore
+
+    let outsideContent = "id = \"escape\"\nstatus = \"KEEP\"\nupdated_at = \"2026-01-01T00:00:00Z\"\n"
+    writeFile(outsideEscape, outsideContent)
+    autoHarvestGardenTask("../escape", projectDir = projDir)
+    check readFile(outsideEscape) == outsideContent
+
 suite "Rhizo Atomic Name Reservation, Open, Reset & Nuke Suite":
 
   setup:

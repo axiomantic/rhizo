@@ -119,7 +119,7 @@ rhizo inbox worker-alpha --limit 50
 rhizo inbox worker-alpha --limit 50 --peek
 ```
 
-### `rhizo drain [count] [agent] [--limit N] [--format json|hook|raw] [--hook]`
+### `rhizo drain [count] [agent] [--agent|-a|--name <id>] [--limit N] [--format json|hook|raw] [--hook]`
 Non-blocking pop of up to $N$ messages from an agent's inbox.
 ```bash
 rhizo drain 10 worker-alpha

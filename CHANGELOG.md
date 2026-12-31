@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 - fix(rhizo): escape TOML strings on auto-sow, make harvest table/multiline-safe, add --agent/-a/--name to drain usage, sync skill reference notes, and scrub placeholder secret strings
+- fix(rhizo): add isSafeGardenTaskId path-traversal guard, sync drain usage and SKILL.md framing notes, and scrub placeholder secret strings
 
 ## [0.2.46] - 2026-12-31
 

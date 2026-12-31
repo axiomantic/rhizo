@@ -202,7 +202,7 @@ Codex / ChatGPT Limitation & Wakeup Protocol:
 | **Health & Wakeup** | `rhizo probe <id>`, `rhizo watchdog check`, `rhizo poke <id>`, `rhizo router`, `rhizo pulse add\|tick`, `rhizo sweep` |
 
 > [!NOTE]
-> **Garden Seed Framing Preservation**: When `.garden/` exists, `rhizo task create` auto-sows `.garden/seeds/<id>.toml` with `framing_status = "UNFRAMED"` (without mutating `ROADMAP.md`), and `rhizo task complete` flips `status = "WOVEN"` and refreshes `updated_at` while preserving existing framing keys (`framing_status`, `frame_authority`, `frame_ref`, and single-line escaped `frame_packet`) byte-for-byte.
+> **Garden Seed Framing Preservation**: When `.garden/` exists, `rhizo task create` auto-sows `.garden/seeds/<id>.toml` with `framing_status = "UNFRAMED"` (without mutating `ROADMAP.md`), and `rhizo task complete` flips `status = "WOVEN"` and refreshes `updated_at` while preserving existing framing keys (`framing_status`, `frame_authority`, `frame_ref`, and `frame_packet` including single-line escaped and multiline `"""`/`'''` values) byte-for-byte.
 
 - **Capability Tiers, `RHIZO_WAKE` & Full 48-Command Causal Reference**: [references/cli_and_wakeup.md](references/cli_and_wakeup.md)
 - **Unified Work Item State Machine (WISM) & DAG Cascading**: [references/wism_state_machine.md](references/wism_state_machine.md)

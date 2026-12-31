@@ -6344,15 +6344,29 @@ proc escapeTomlBasicString(s: string): string =
       else:
         result.add(ch)
 
+proc isSafeGardenTaskId*(taskId: string): bool =
+  if taskId.len == 0 or taskId == "." or taskId == "..":
+    return false
+  for ch in taskId:
+    if ch == '/' or ch == '\\' or ch == '\0':
+      return false
+  if ".." in taskId:
+    return false
+  return true
+
 proc autoSowGardenTask*(taskId: string, title: string, tags: seq[string] = @[], season: string = "current", projectDir: string = "") =
   try:
+    if not isSafeGardenTaskId(taskId):
+      return
     let gardenDir = findGardenDir(projectDir)
     if gardenDir.len == 0:
       return
 
     let seedsDir = gardenDir / "seeds"
+    let seedFile = (seedsDir / (taskId & ".toml")).normalizedPath
+    if not seedFile.startsWith(seedsDir.normalizedPath & DirSep):
+      return
     createDir(seedsDir)
-    let seedFile = seedsDir / (taskId & ".toml")
     if not fileExists(seedFile):
       var content = "id = \"" & escapeTomlBasicString(taskId) & "\"\n"
       content &= "title = \"" & escapeTomlBasicString(if title.len > 0: title else: taskId) & "\"\n"
@@ -6482,14 +6496,21 @@ proc rewriteSeedTomlWoven*(content, nowIso: string): string =
 
 proc autoHarvestGardenTask*(taskId: string, projectDir: string = "") =
   try:
+    if not isSafeGardenTaskId(taskId):
+      return
     let gardenDir = findGardenDir(projectDir)
     if gardenDir.len == 0:
       return
 
     let seedsDir = gardenDir / "seeds"
+    let normSeedsPrefix = seedsDir.normalizedPath & DirSep
     let candidates = [taskId, "seed-" & taskId]
     for c in candidates:
-      let seedFile = seedsDir / (c & ".toml")
+      if not isSafeGardenTaskId(c):
+        continue
+      let seedFile = (seedsDir / (c & ".toml")).normalizedPath
+      if not seedFile.startsWith(normSeedsPrefix):
+        continue
       if fileExists(seedFile):
         let nowIso = now().utc().format("yyyy-MM-dd'T'HH:mm:ss'Z'")
         writeFile(seedFile, rewriteSeedTomlWoven(readFile(seedFile), nowIso))
@@ -9910,7 +9931,7 @@ proc main*(customArgs: seq[string] = @[], useCustomArgs: bool = false) =
               count = parseInt(a)
             except ValueError:
               stderr.writeLine("Error: Invalid count '" & a & "' for " & subcmd & " command. Expected an integer.")
-              stderr.writeLine("Usage: rhizo " & subcmd & " [name] [count]")
+              stderr.writeLine("Usage: rhizo " & subcmd & " [name] [count] [--agent|-a|--name <id>]")
               quit(1)
       else:
         stderr.writeLine("Error: Unknown flag '" & a & "' for subcommand '" & subcmd & "'. Valid flags: --limit, -l, --count, -c, --agent, -a, --name, --json, -j, --raw, --hook, -H, --peek, --no-drain, --drain, --force-steal")
