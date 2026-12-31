@@ -6364,9 +6364,7 @@ proc autoHarvestGardenTask*(taskId: string, projectDir: string = "") =
     for c in candidates:
       let seedFile = seedsDir / (c & ".toml")
       if fileExists(seedFile):
-        let raw = readFile(seedFile)
-        let hadTrailingNewline = raw.endsWith("\n")
-        var lines = raw.splitLines()
+        var lines = readFile(seedFile).splitLines()
         var newLines: seq[string] = @[]
         let nowIso = now().utc().format("yyyy-MM-dd'T'HH:mm:ss'Z'")
         var replacedStatus = false
@@ -6385,10 +6383,7 @@ proc autoHarvestGardenTask*(taskId: string, projectDir: string = "") =
           newLines.add("status = \"WOVEN\"")
         if not replacedUpdated:
           newLines.add("updated_at = \"" & nowIso & "\"")
-        var outContent = newLines.join("\n")
-        if hadTrailingNewline:
-          outContent.add("\n")
-        writeFile(seedFile, outContent)
+        writeFile(seedFile, newLines.join("\n"))
         break
   except CatchableError:
     discard

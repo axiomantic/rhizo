@@ -418,6 +418,7 @@ suite "Rhizo Guide Lifecycle Suite":
     check harvested1.contains("status = \"WOVEN\"")
     check harvested1.contains("framing_status = \"UNFRAMED\"")
     check harvested1.endsWith("\n")
+    check not harvested1.endsWith("\n\n")
     check readFile(sentinelRoadmap) == originalRoadmap
 
     # Negative control: harvest flips status and refreshes updated_at while preserving
@@ -441,7 +442,9 @@ suite "Rhizo Guide Lifecycle Suite":
     check harvestedFramed.endsWith("\n")
     check not harvestedFramed.endsWith("\n\n")
     let hLines = harvestedFramed.splitLines()
-    require hLines.len == 9
+    # Nim strutils.splitLines retains a trailing empty element after the final '\n'
+    require hLines.len == 10
+    check hLines[9] == ""
     let updatedLine = hLines[4]
     check updatedLine.startsWith("updated_at = \"")
     check updatedLine.endsWith("\"")
